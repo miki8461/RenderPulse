@@ -132,7 +132,15 @@ public abstract class SodiumChunkMixin {
         }
         Object rawQueue;
         try {
-            rawQueue = brGetter.invoke(this);
+            // The receiver MUST be cast to Object here. MethodHandle.invoke is a signature-polymorphic
+            // method, so javac bakes the *static* type of the argument into the call-site descriptor:
+            // passing bare `this` emits "(Lcom/renderpulse/mixin/SodiumChunkMixin;)Ljava/lang/Object;".
+            // Mixin rewrites the owner of the invoke but not the descriptor's parameter type, so the
+            // merged target (Sodium's RenderSectionManager) keeps a constant-pool reference to this
+            // mixin class. Mixin registers every standard mixin class as non-loadable ("invalid"), so
+            // linking the target on world join fails with:
+            //   NoClassDefFoundError: com.renderpulse.mixin.SodiumChunkMixin is invalid
+            rawQueue = brGetter.invoke((Object) this);
         } catch (Throwable t) {
             renderpulse$pacingFailed = true;
             return;
