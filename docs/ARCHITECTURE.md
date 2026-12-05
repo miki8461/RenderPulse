@@ -1,6 +1,6 @@
-# RenderPulse v3.0.7 — Technical Architecture & Implementation
+# RenderPulse v3.0.8 — Technical Architecture & Implementation
 
-> 本文面向开发者与贡献者，说明 **RenderPulse v3.0.7** 的多版本/多加载器源码架构、单帧渲染管线调度顺序、全生态兼容防护机制，以及核心 GPU 优化子系统的实现原理。  
+> 本文面向开发者与贡献者，说明 **RenderPulse v3.0.8** 的多版本/多加载器源码架构、单帧渲染管线调度顺序、全生态兼容防护机制，以及核心 GPU 优化子系统的实现原理。  
 > This document describes RenderPulse's multi-loader repository layout, per-frame execution order, ecosystem compatibility guards, and the OpenGL/Mixin implementation behind its client-side rendering pipelines.
 
 ---

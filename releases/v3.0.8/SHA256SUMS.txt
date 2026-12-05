@@ -1,0 +1,10 @@
+c13ada1c026b7440249f52ac1a77f7ec36cc81dbfdfd98a7f89394cd9e1a815b  renderpulse-forge-1.19.2-3.0.8.jar
+720e3a87ec2ba77f4326d206961191c480bd8e9d5c9b60678cfe03670d3ff107  renderpulse-forge-1.20.1-3.0.8.jar
+742dd2cb57a1045e37323f3bc24d665fb047b70920be803f6aeb6bfdc4ccc093  renderpulse-neoforge-1.20.1-3.0.8.jar
+919d0f90567d7e13fdf4de0ec5cbd81bd4a0413ded3dde55ed8757daddc62bf9  renderpulse-fabric-1.20.1-3.0.8.jar
+7439043b42f7fb6c408143183c1c0cd30600872d20afa0cdbe3c6723d4bc5ef1  renderpulse-neoforge-1.21.1-3.0.8.jar
+40d80c9c9751f3371e5148c18318825f5940100a100fa377c1cff9b9d1382908  renderpulse-fabric-1.21.1-3.0.8.jar
+b1a84f0616d96d2b6e89b5ccff89b9bac1958557d535f6f41718a7768d0e5a3b  renderpulse-forge-1.21.1-3.0.8.jar
+8c345e8d4c19e9272cd0638389bbe347eb0c7c277087f46e032fe9c5a96642f7  RenderPulse-v3.0.8-Forge.zip
+ec084228cfc83f049e4daa27bfcd8449e4eb717d51d1b52d298d3dad7f821668  RenderPulse-v3.0.8-NeoForge.zip
+bacc9123d5d4427854dda310d0b5bcd248796c14fb31887adfe4b5479f088375  RenderPulse-v3.0.8-Fabric.zip

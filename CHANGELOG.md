@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.0.8] - 2026-12-06
+
+### Critical Hotfix — Sodium / Embeddium World-Join Crash (`NoClassDefFoundError: SodiumChunkMixin is invalid`)
+- **Fixed `MethodHandle.invoke` Signature-Polymorphic Descriptor Leak in Mixins (`mc1211/SodiumChunkMixin`, `mc1201/EmbeddiumChunkMixin`)**:
+  - Cast the receiver to `(Object) this` when invoking `brGetter.invoke((Object) this)` so `javac` emits `(Ljava/lang/Object;)Ljava/lang/Object;` instead of baking the non-loadable Mixin class type (`Lcom/renderpulse/mixin/SodiumChunkMixin;` / `Lcom/renderpulse/mixin/EmbeddiumChunkMixin;`) into the merged `RenderSectionManager` constant pool.
+  - Fixes the `java.lang.NoClassDefFoundError: com.renderpulse.mixin.SodiumChunkMixin is invalid` crash on world join introduced in `v3.0.5` across MC 1.21.1 (Sodium 0.6 & 0.8) and eliminates the matching latent descriptor hazard on MC 1.20.1 (Embeddium).
+  - Huge thanks to **@Experienced-Butter** for the bytecode-level diagnosis (`#3`) and PR (`#4`)!
+
 ## [3.0.7] - 2026-12-05
 
 ### Pre-Release Ecosystem Compatibility Overhaul (10 P0 + 12 P1 + P2 Fixes Across All 7 Targets)
