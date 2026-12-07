@@ -7,22 +7,22 @@ import com.renderpulse.config.RenderPulseConfigData;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.particle.NoRenderParticle;
 import net.minecraft.client.particle.Particle;
 import net.minecraft.client.particle.ParticleEngine;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Spatially thins dense decorative particles beyond particleFullDistance
- * so heavy bases (campfires, crystals, machines) stay smooth without losing atmosphere.
+ * Spatially thins dense decorative particles at ParticleEngine#add so
+ * ParticleEngine#createParticle always preserves its non-null contract for
+ * vanilla callers (e.g. FireworkParticles$Starter) and third-party particle mods.
  */
 @Mixin(ParticleEngine.class)
 public abstract class ParticleEngineMixin {
@@ -38,28 +38,36 @@ public abstract class ParticleEngineMixin {
     }
 
     @Inject(
-            method = "createParticle(Lnet/minecraft/core/particles/ParticleOptions;DDDDDD)Lnet/minecraft/client/particle/Particle;",
+            method = "add(Lnet/minecraft/client/particle/Particle;)V",
             at = @At("HEAD"),
             cancellable = true
     )
-    private void renderpulse$onCreateParticle(
-            ParticleOptions options,
-            double x, double y, double z,
-            double xd, double yd, double zd,
-            CallbackInfoReturnable<Particle> cir
-    ) {
-        if (!RenderPulseConfigData.masterEnabled
+    private void renderpulse$onAddParticle(Particle particle, CallbackInfo ci) {
+        if (particle == null
+                || particle instanceof NoRenderParticle
+                || !(particle instanceof ParticleAccessor acc)
+                || !RenderPulseConfigData.masterEnabled
                 || !RenderPulseConfigData.enableParticleThinning) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || !mc.isSameThread()) {
+            return;
+        }
+        double x = acc.renderpulse$getX();
+        double y = acc.renderpulse$getY();
+        double z = acc.renderpulse$getZ();
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
             return;
         }
         int bx = (int) Math.floor(x);
         int bz = (int) Math.floor(z);
         if (com.renderpulse.client.ModCompatRules.isShipyardBlockCoords(bx, bz)
-                || com.renderpulse.client.SableCompat.isInPlotGrid(Minecraft.getInstance().level, bx >> 4, bz >> 4)) {
+                || com.renderpulse.client.SableCompat.isInPlotGrid(mc.level, bx >> 4, bz >> 4)) {
             return;
         }
 
-        Camera cam = Minecraft.getInstance().gameRenderer.getMainCamera();
+        Camera cam = mc.gameRenderer != null ? mc.gameRenderer.getMainCamera() : null;
         if (cam == null) return;
         Vec3 cp = cam.getPosition();
         double dx = x - cp.x;
@@ -76,7 +84,7 @@ public abstract class ParticleEngineMixin {
         double maxDist = RenderPulseConfigData.particleMaxDistance;
         if (!nearZone && distSq > maxDist * maxDist) {
             RenderPulseProfiler.recordParticleThinned();
-            cir.setReturnValue(null);
+            ci.cancel();
             return;
         }
 
@@ -91,7 +99,7 @@ public abstract class ParticleEngineMixin {
         int limit = nearZone ? Math.max(12, baseLimit * 4) : baseLimit;
         if (count >= limit) {
             RenderPulseProfiler.recordParticleThinned();
-            cir.setReturnValue(null);
+            ci.cancel();
             return;
         }
         renderpulse$cellCounts.put(cellKey, count + 1);

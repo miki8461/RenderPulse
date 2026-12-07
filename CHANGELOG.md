@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.1.1] - 2026-12-07
+
+### Critical Hotfix — Firework Explosion & Modded Particle NPE Crash (All 8 Targets, Issue #6)
+- **Fixed `NullPointerException` in `FireworkParticles$Starter` and Third-Party Particle Callers (`mc1192`, `mc1201`, `mc1211`, `mc12111` `ParticleEngineMixin`)**:
+  - Previously, spatial particle thinning intercepted `ParticleEngine.createParticle(...)` at `HEAD` and returned `null` when a 2×2×2 cell exceeded `particleMaxPerCell` or `particleMaxDistance`. Vanilla callers such as `FireworkParticles$Starter` (and `FLASH` / modded particle spawners) assume a non-null `Particle` return and immediately invoke `.setTrail(...)` / `.setColor(...)`, causing a client crash (e.g., Hero of the Village celebratory fireworks exploding >20 blocks away, reported in `#6`).
+  - Moved spatial particle thinning from `ParticleEngine.createParticle(...)` to **`ParticleEngine.add(Particle)`** across all 8 targets (`1.19.2`, `1.20.1`, `1.21.1`, `1.21.11`), preserving `createParticle`'s non-null return contract while still preventing thinned particles from entering the tick/render queue.
+  - Added exemptions for `NoRenderParticle` controllers (such as `FireworkParticles$Starter`, `TrackingEmitter`, and explosion seeds), plus main-thread (`isSameThread()`) and finite-coordinate safety guards.
+- **CI Hardening (`.github/workflows/build.yml`)**:
+  - Added `max-parallel: 3` and exponential backoff retries (`25s` / `50s`) to prevent transient Maven Central `HTTP 429 Too Many Requests` failures during multi-target GitHub Actions releases.
+
 ## [3.1.0] - 2026-12-07
 
 ### New Official Target — Minecraft 1.21.11 (Fabric, 8 Targets Full Coverage)

@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
         include:
           - target: 1.19.2-forge
@@ -67,9 +68,22 @@ jobs:
 
       - name: Build ${{ matrix.target }}
         working-directory: targets/${{ matrix.target }}
+        shell: bash
         run: |
-          gradle build --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx3G || \
-          gradle build --refresh-dependencies --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx3G
+          for attempt in 1 2 3; do
+            echo "=== Build attempt $attempt for ${{ matrix.target }} ==="
+            if [ "$attempt" -eq 1 ]; then
+              gradle build --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx3G && exit 0
+            else
+              gradle build --refresh-dependencies --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx3G && exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep_secs=$((attempt * 25))
+              echo "Build attempt $attempt failed (possible Maven 429 rate limit), retrying in ${sleep_secs}s..."
+              sleep "$sleep_secs"
+            fi
+          done
+          exit 1
 
       - name: Stage main JAR
         shell: bash
