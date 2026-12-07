@@ -1,4 +1,4 @@
-# RenderPulse v3.0.8
+# RenderPulse v3.1.0
 
 100% client-side visual rendering performance optimizer for late-game Minecraft tech & shader modpacks (**ATM9 / ATM10 / CTI / Create / Mekanism / AE2**).  
 **Zero server TPS, MSPT, machine tick speed, pipe transfer rate, or item pickup side effects** *(and safe if accidentally placed in a dedicated server `mods/` folder)*.
@@ -7,23 +7,24 @@
 
 ---
 
-## Supported Targets / 支持版本矩阵（7 端全覆盖）
+## Supported Targets / 支持版本矩阵（8 端全覆盖）
 
 | MC Version | Loader | Artifact | Verification Status |
 | :--- | :--- | :--- | :--- |
-| `1.19.2` | Forge | `renderpulse-forge-1.19.2-3.0.8.jar` | Live-tested lineage in CTI (Oculus 1.6.9 + Embeddium + Create) + `v3.0.8` bytecode/server-safety & CI verified |
-| `1.20.1` | Forge | `renderpulse-forge-1.20.1-3.0.8.jar` | Live-verified lineage in ATM9 (`bench_20261204_172525`) + `v3.0.8` bytecode/server-safety & CI verified |
-| `1.20.1` | NeoForge | `renderpulse-neoforge-1.20.1-3.0.8.jar` | Compile, bytecode/refmap, server-safety & CI verified (1.20.1 Forge-compatible bridge) |
-| `1.20.1` | Fabric | `renderpulse-fabric-1.20.1-3.0.8.jar` | Compile, Intermediary refmap & CI verified (Fabric API) |
-| `1.21.1` | NeoForge | `renderpulse-neoforge-1.21.1-3.0.8.jar` | Live-verified lineage in ATM10 (`bench_20261203_220256`) + `v3.0.8` Sodium 0.6/0.8 bytecode & CI verified |
-| `1.21.1` | Fabric | `renderpulse-fabric-1.21.1-3.0.8.jar` | Compile, Intermediary refmap & CI verified (Fabric API) |
-| `1.21.1` | Forge | `renderpulse-forge-1.21.1-3.0.8.jar` | Compile, bytecode, server-safety & CI verified |
+| `1.19.2` | Forge | `renderpulse-forge-1.19.2-3.1.0.jar` | Live-tested lineage in CTI (Oculus 1.6.9 + Embeddium + Create) + `v3.1.0` bytecode/server-safety & CI verified |
+| `1.20.1` | Forge | `renderpulse-forge-1.20.1-3.1.0.jar` | Live-verified lineage in ATM9 (`bench_20261204_172525`) + `v3.1.0` bytecode/server-safety & CI verified |
+| `1.20.1` | NeoForge | `renderpulse-neoforge-1.20.1-3.1.0.jar` | Compile, bytecode/refmap, server-safety & CI verified (1.20.1 Forge-compatible bridge) |
+| `1.20.1` | Fabric | `renderpulse-fabric-1.20.1-3.1.0.jar` | Compile, Intermediary refmap & CI verified (Fabric API) |
+| `1.21.1` | NeoForge | `renderpulse-neoforge-1.21.1-3.1.0.jar` | Live-verified lineage in ATM10 (`bench_20261203_220256`) + `v3.1.0` Sodium 0.6/0.8 bytecode & CI verified |
+| `1.21.1` | Fabric | `renderpulse-fabric-1.21.1-3.1.0.jar` | Compile, Intermediary refmap & CI verified (Fabric API) |
+| `1.21.1` | Forge | `renderpulse-forge-1.21.1-3.1.0.jar` | Compile, bytecode, server-safety & CI verified |
+| `1.21.11` | Fabric | `renderpulse-fabric-1.21.11-3.1.0.jar` | **NEW!** Live-verified on MC 1.21.11 + Fabric API 0.141.7 + Sodium 0.8.14 (Hi-Z 2.0 ARB 512×512, 3D FSR 1.0, GPU Instanced Particles, Dense Entity Dedup) |
 
 ### Release Bundles / 按加载器分包下载
-- [`RenderPulse-v3.0.8-Forge.zip`](releases/v3.0.8/RenderPulse-v3.0.8-Forge.zip) — `1.19.2` + `1.20.1` + `1.21.1`
-- [`RenderPulse-v3.0.8-NeoForge.zip`](releases/v3.0.8/RenderPulse-v3.0.8-NeoForge.zip) — `1.20.1` + `1.21.1`
-- [`RenderPulse-v3.0.8-Fabric.zip`](releases/v3.0.8/RenderPulse-v3.0.8-Fabric.zip) — `1.20.1` + `1.21.1`
-- [`SHA256SUMS.txt`](releases/v3.0.8/SHA256SUMS.txt) — SHA-256 checksums for all 7 compiled JARs
+- [`RenderPulse-v3.1.0-Forge.zip`](releases/v3.1.0/RenderPulse-v3.1.0-Forge.zip) — `1.19.2` + `1.20.1` + `1.21.1`
+- [`RenderPulse-v3.1.0-NeoForge.zip`](releases/v3.1.0/RenderPulse-v3.1.0-NeoForge.zip) — `1.20.1` + `1.21.1`
+- [`RenderPulse-v3.1.0-Fabric.zip`](releases/v3.1.0/RenderPulse-v3.1.0-Fabric.zip) — `1.20.1` + `1.21.1` + `1.21.11`
+- [`SHA256SUMS.txt`](releases/v3.1.0/SHA256SUMS.txt) — SHA-256 checksums for all 8 compiled JARs
 
 ---
 
@@ -96,12 +97,13 @@ renderpulse-v3/
 ├── docs/
 │   └── ARCHITECTURE.md       # Technical implementation & OpenGL/Mixin architecture guide
 ├── releases/
-│   └── v3.0.8/               # Per-loader prebuilt ZIP bundles (Forge / NeoForge / Fabric) + SHA256SUMS.txt
+│   └── v3.1.0/               # Per-loader prebuilt ZIP bundles (Forge / NeoForge / Fabric) + SHA256SUMS.txt
 ├── shared/
 │   ├── common/               # Loader-agnostic config store, JSON persistence, shaders, profiler, budget tracker
 │   ├── mc1192/               # MC 1.19.2 shared client pipelines & mixins
 │   ├── mc1201/               # MC 1.20.1 shared client pipelines & mixins
-│   └── mc1211/               # MC 1.21.1 shared client pipelines & mixins
+│   ├── mc1211/               # MC 1.21.1 shared client pipelines & mixins
+│   └── mc12111/              # MC 1.21.11 shared client pipelines & mixins (GL 3.3 Core + ARB, Extract/Draw)
 ├── targets/
 │   ├── 1.19.2-forge/
 │   ├── 1.20.1-forge/

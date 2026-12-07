@@ -1,0 +1,343 @@
+package com.renderpulse.mixin;
+
+import com.renderpulse.client.FrameBudgetTracker;
+import com.renderpulse.client.ModCompatRules;
+import com.renderpulse.client.OculusCompat;
+import com.renderpulse.client.RenderPulseProfiler;
+import com.renderpulse.client.SableCompat;
+import com.renderpulse.config.RenderPulseConfigData;
+import com.renderpulse.platform.RenderPulsePlatform;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.SectionPos;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Pseudo;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedDeque;
+
+/**
+ * Hooks Sodium 0.8 RenderSectionManager (MC 1.21.11):
+ * 1) Coalesces rapid non-urgent chunk rebuilds (high-speed redstone/tree/cobble farms).
+ * 2) Skips duplicate Iris Shadow-Pass uploadChunks() bursts.
+ * 3) Applies a two-tier byte-budgeted GPU upload pacer with backlog drainage.
+ */
+@Pseudo
+@Mixin(targets = "net.caffeinemc.mods.sodium.client.render.chunk.RenderSectionManager", remap = false)
+public abstract class SodiumChunkMixin {
+
+    @Shadow
+    public abstract void scheduleRebuild(int x, int y, int z, boolean important);
+
+    @Unique
+    private static volatile boolean renderpulse$buildResultsChecked = false;
+
+    @Unique
+    private static volatile MethodHandle renderpulse$buildResultsGetter = null;
+
+    @Unique
+    private final Long2LongOpenHashMap renderpulse$lastRebuildMs = new Long2LongOpenHashMap();
+
+    @Unique
+    private final LongOpenHashSet renderpulse$deferred = new LongOpenHashSet();
+
+    @Unique
+    private boolean renderpulse$flushing = false;
+
+    @Unique
+    private boolean renderpulse$inUploadChunks = false;
+
+    @Unique
+    private long renderpulse$uploadStartNs = 0L;
+
+    @Unique
+    private int renderpulse$lastBatchBytes = 0;
+
+    @Unique
+    private static volatile boolean renderpulse$handlesInit = false;
+
+    @Unique
+    private static volatile boolean renderpulse$pacingFailed = false;
+
+    @Unique
+    private static volatile Class<?> renderpulse$buildOutputCls = null;
+
+    @Unique
+    private static volatile MethodHandle renderpulse$unwrapHandle = null;
+
+    @Unique
+    private static volatile MethodHandle renderpulse$meshesGetter = null;
+
+    @Unique
+    private static volatile MethodHandle renderpulse$vertexDataGetter = null;
+
+    @Unique
+    private static volatile MethodHandle renderpulse$indexDataGetter = null;
+
+    @Unique
+    private static volatile MethodHandle renderpulse$bufferLenGetter = null;
+
+    @Inject(method = "uploadChunks()V", at = @At("HEAD"), cancellable = true, require = 0)
+    private void renderpulse$onUploadChunksHead(CallbackInfo ci) {
+        if (RenderPulseConfigData.masterEnabled
+                && RenderPulseConfigData.enableChunkUploadPacing
+                && OculusCompat.isRenderingShadows()) {
+            ci.cancel();
+            return;
+        }
+        renderpulse$inUploadChunks = true;
+        renderpulse$lastBatchBytes = 0;
+        renderpulse$uploadStartNs = System.nanoTime();
+    }
+
+    @Inject(method = "uploadChunks()V", at = @At("RETURN"), require = 0)
+    private void renderpulse$onUploadChunksReturn(CallbackInfo ci) {
+        renderpulse$inUploadChunks = false;
+        double elapsedMs = (System.nanoTime() - renderpulse$uploadStartNs) / 1_000_000.0;
+        FrameBudgetTracker.recordChunkUpload(renderpulse$lastBatchBytes, elapsedMs);
+    }
+
+    @Inject(method = "collectChunkBuildResults()Ljava/util/ArrayList;", at = @At("HEAD"), cancellable = true, require = 0)
+    private void renderpulse$onCollectChunkBuildResults(CallbackInfoReturnable<ArrayList<Object>> cir) {
+        if (!renderpulse$inUploadChunks || renderpulse$pacingFailed) {
+            return;
+        }
+        if (!RenderPulseConfigData.masterEnabled || !RenderPulseConfigData.enableChunkUploadPacing) {
+            return;
+        }
+        if (!renderpulse$buildResultsChecked) {
+            renderpulse$buildResultsChecked = true;
+            try {
+                Field f = this.getClass().getDeclaredField("buildResults");
+                f.setAccessible(true);
+                renderpulse$buildResultsGetter = MethodHandles.lookup().unreflectGetter(f);
+            } catch (Throwable t) {
+                renderpulse$pacingFailed = true;
+                return;
+            }
+        }
+        MethodHandle brGetter = renderpulse$buildResultsGetter;
+        if (brGetter == null) {
+            return;
+        }
+        Object rawQueue;
+        try {
+            // Receiver MUST be cast to Object to avoid baking non-loadable mixin type into call-site descriptor.
+            rawQueue = brGetter.invoke((Object) this);
+        } catch (Throwable t) {
+            renderpulse$pacingFailed = true;
+            return;
+        }
+        if (!(rawQueue instanceof ConcurrentLinkedDeque<?> queue) || queue.isEmpty()) {
+            return;
+        }
+
+        int qSize = queue.size();
+        if (qSize <= 1) {
+            return;
+        }
+
+        int maxCount = Math.max(2, RenderPulseConfigData.maxChunkUploadsPerFrame);
+        int maxBytes = Math.max(64 * 1024, RenderPulseConfigData.maxChunkUploadKBPerFrame * 1024);
+        if (qSize > 96) {
+            maxCount = Math.max(maxCount, qSize / 2);
+            maxBytes = Integer.MAX_VALUE;
+        } else if (qSize > 48) {
+            maxCount = Math.max(maxCount, qSize / 4);
+            maxBytes = Math.max(maxBytes, 3 * 1024 * 1024);
+        } else if (FrameBudgetTracker.hadClientTickThisFrame()) {
+            maxCount = Math.max(2, maxCount / 2);
+            maxBytes = Math.max(256 * 1024, maxBytes / 2);
+        } else if (qSize > 32) {
+            maxCount = Math.max(maxCount, qSize / 4);
+            maxBytes = Math.max(maxBytes, 3 * 1024 * 1024);
+        }
+
+        ArrayList<Object> out = null;
+        try {
+            if (!renderpulse$handlesInit) {
+                Object firstPeek = queue.peek();
+                if (firstPeek == null) {
+                    return;
+                }
+                renderpulse$initHandles(firstPeek);
+            }
+
+            out = new ArrayList<>(Math.min(qSize, maxCount));
+            int accumBytes = 0;
+
+            while (out.size() < maxCount) {
+                Object jobRes = queue.poll();
+                if (jobRes == null) {
+                    break;
+                }
+                Object built = renderpulse$unwrapHandle.invoke(jobRes);
+                if (built != null) {
+                    out.add(built);
+                    accumBytes += renderpulse$estimateMeshBytesSafe(built);
+                    if (accumBytes >= maxBytes) {
+                        break;
+                    }
+                }
+            }
+
+            renderpulse$lastBatchBytes = accumBytes;
+            RenderPulseProfiler.recordChunkUploadPaced(Math.max(0, qSize - out.size()));
+            cir.setReturnValue(out);
+        } catch (Throwable t) {
+            RenderPulsePlatform.LOGGER.warn("Sodium 0.8 Chunk Byte-Budget Pacer fallback: {}", t.getMessage());
+            renderpulse$pacingFailed = true;
+            if (out != null && !out.isEmpty()) {
+                cir.setReturnValue(out);
+            }
+        }
+    }
+
+    @Unique
+    private static void renderpulse$initHandles(Object sampleJobResult) throws Throwable {
+        MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+        ClassLoader cl = sampleJobResult.getClass().getClassLoader();
+
+        Method unwrap = sampleJobResult.getClass().getMethod("unwrap");
+        unwrap.setAccessible(true);
+        renderpulse$unwrapHandle = lookup.unreflect(unwrap);
+
+        Class<?> outputCls = Class.forName("net.caffeinemc.mods.sodium.client.render.chunk.compile.ChunkBuildOutput", false, cl);
+        renderpulse$buildOutputCls = outputCls;
+        Field meshesField = outputCls.getField("meshes");
+        renderpulse$meshesGetter = lookup.unreflectGetter(meshesField);
+
+        Class<?> partsCls = Class.forName("net.caffeinemc.mods.sodium.client.render.chunk.data.BuiltSectionMeshParts", false, cl);
+        renderpulse$vertexDataGetter = lookup.unreflect(partsCls.getMethod("getVertexData"));
+        try {
+            renderpulse$indexDataGetter = lookup.unreflect(partsCls.getMethod("getIndexData"));
+        } catch (NoSuchMethodException ignored) {
+            renderpulse$indexDataGetter = null;
+        }
+
+        Class<?> nbCls = Class.forName("net.caffeinemc.mods.sodium.client.util.NativeBuffer", false, cl);
+        renderpulse$bufferLenGetter = lookup.unreflect(nbCls.getMethod("getLength"));
+
+        renderpulse$handlesInit = true;
+    }
+
+    @Unique
+    private static int renderpulse$estimateMeshBytesSafe(Object builtOutput) {
+        if (renderpulse$buildOutputCls == null || !renderpulse$buildOutputCls.isInstance(builtOutput)) {
+            return 0;
+        }
+        try {
+            Object rawMap = renderpulse$meshesGetter.invoke(builtOutput);
+            if (!(rawMap instanceof Map<?, ?> meshes) || meshes.isEmpty()) {
+                return 0;
+            }
+            int total = 0;
+            for (Object parts : meshes.values()) {
+                if (parts == null) continue;
+                Object vbo = renderpulse$vertexDataGetter.invoke(parts);
+                if (vbo != null) {
+                    total += (int) renderpulse$bufferLenGetter.invoke(vbo);
+                }
+                if (renderpulse$indexDataGetter != null) {
+                    Object ibo = renderpulse$indexDataGetter.invoke(parts);
+                    if (ibo != null) {
+                        total += (int) renderpulse$bufferLenGetter.invoke(ibo);
+                    }
+                }
+            }
+            return total;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    @Inject(method = "updateChunks(Z)V", at = @At("HEAD"), require = 0)
+    private void renderpulse$onUpdateChunksHead(boolean updateImmediately, CallbackInfo ci) {
+        if (renderpulse$deferred.isEmpty()) {
+            return;
+        }
+        if (!FrameBudgetTracker.isCachedMasterEnabled()) {
+            renderpulse$flushing = true;
+            try {
+                LongIterator it = renderpulse$deferred.iterator();
+                while (it.hasNext()) {
+                    long key = it.nextLong();
+                    it.remove();
+                    this.scheduleRebuild(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key), false);
+                }
+            } finally {
+                renderpulse$flushing = false;
+            }
+            return;
+        }
+        long nowMs = FrameBudgetTracker.getFrameNowMs();
+        long windowMs = FrameBudgetTracker.getCachedCoalesceWindowMs();
+        boolean constrained = FrameBudgetTracker.isHeavyFrame() || FrameBudgetTracker.hadClientTickThisFrame();
+        long thresholdMs = constrained ? Math.max(windowMs * 3L, 250L) : windowMs;
+        int budget = constrained ? 1 : 2;
+        renderpulse$flushing = true;
+        try {
+            LongIterator it = renderpulse$deferred.iterator();
+            while (it.hasNext() && budget > 0) {
+                long key = it.nextLong();
+                long lastMs = renderpulse$lastRebuildMs.get(key);
+                if (nowMs - lastMs >= thresholdMs) {
+                    it.remove();
+                    renderpulse$lastRebuildMs.put(key, nowMs);
+                    this.scheduleRebuild(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key), false);
+                    budget--;
+                }
+            }
+        } finally {
+            renderpulse$flushing = false;
+        }
+    }
+
+    @Inject(method = "scheduleRebuild(IIIZ)V", at = @At("HEAD"), cancellable = true, require = 0)
+    private void renderpulse$onScheduleRebuild(int x, int y, int z, boolean important, CallbackInfo ci) {
+        FrameBudgetTracker.markEmbeddiumPresent();
+        if (important || renderpulse$flushing) {
+            return;
+        }
+        if (!FrameBudgetTracker.isCachedMasterEnabled()
+                || !FrameBudgetTracker.isCachedCoalesceEnabled()) {
+            return;
+        }
+        if (ModCompatRules.isShipyardChunkCoords(x, z)
+                || SableCompat.isInPlotGrid(Minecraft.getInstance().level, x, z)) {
+            return;
+        }
+        int windowMs = FrameBudgetTracker.getCachedCoalesceWindowMs();
+        if (windowMs <= 0) {
+            return;
+        }
+
+        long key = SectionPos.asLong(x, y, z);
+        long nowMs = FrameBudgetTracker.getFrameNowMs();
+        long lastMs = renderpulse$lastRebuildMs.get(key);
+        if (lastMs != 0L && (nowMs - lastMs) < windowMs) {
+            renderpulse$deferred.add(key);
+            RenderPulseProfiler.recordChunkCoalesced();
+            ci.cancel();
+            return;
+        }
+
+        renderpulse$lastRebuildMs.put(key, nowMs);
+        if (renderpulse$lastRebuildMs.size() > 4096) {
+            renderpulse$lastRebuildMs.clear();
+        }
+    }
+}

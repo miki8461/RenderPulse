@@ -1,7 +1,6 @@
 package com.renderpulse.client;
 
 import com.renderpulse.config.RenderPulseConfigData;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 
@@ -236,7 +235,7 @@ public final class RenderPulseProfiler {
     public static String getTypeId(BlockEntityType<?> type) {
         String cached = TYPE_ID_CACHE.get(type);
         if (cached != null) return cached;
-        ResourceLocation key = BlockEntityType.getKey(type);
+        Object key = BlockEntityType.getKey(type);
         String str = key != null ? key.toString() : "unknown";
         TYPE_ID_CACHE.put(type, str);
         return str;
@@ -245,7 +244,7 @@ public final class RenderPulseProfiler {
     public static String getEntityTypeId(EntityType<?> type) {
         String cached = ENTITY_TYPE_ID_CACHE.get(type);
         if (cached != null) return cached;
-        ResourceLocation key = EntityType.getKey(type);
+        Object key = EntityType.getKey(type);
         String str = key != null ? key.toString() : "unknown";
         ENTITY_TYPE_ID_CACHE.put(type, str);
         return str;

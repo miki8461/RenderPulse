@@ -30,10 +30,18 @@ public final class LightColorCache {
     }
 
     public static void clear() {
-        RenderSystem.recordRenderCall(() -> {
+        Runnable task = () -> {
             CACHE.clear();
             lastLevel = null;
-        });
+        };
+        if (RenderSystem.isOnRenderThread()) {
+            task.run();
+        } else {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null) {
+                mc.execute(task);
+            }
+        }
     }
 
     private static boolean isEligible(BlockAndTintGetter level, BlockPos pos) {

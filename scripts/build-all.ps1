@@ -30,13 +30,14 @@ $ResolvedJdk17 = Find-Jdk 17 $Jdk17
 $ResolvedJdk21 = Find-Jdk 21 $Jdk21
 
 $Targets = @(
-    @{ Name = "1.19.2-forge";    Jdk = $ResolvedJdk17 },
-    @{ Name = "1.20.1-forge";    Jdk = $ResolvedJdk17 },
-    @{ Name = "1.20.1-neoforge"; Jdk = $ResolvedJdk17 },
-    @{ Name = "1.20.1-fabric";   Jdk = $ResolvedJdk17 },
-    @{ Name = "1.21.1-neoforge"; Jdk = $ResolvedJdk21 },
-    @{ Name = "1.21.1-fabric";   Jdk = $ResolvedJdk21 },
-    @{ Name = "1.21.1-forge";    Jdk = $ResolvedJdk21 }
+    @{ Name = "1.19.2-forge";    Jdk = $ResolvedJdk17; UseWrapper = $false },
+    @{ Name = "1.20.1-forge";    Jdk = $ResolvedJdk17; UseWrapper = $false },
+    @{ Name = "1.20.1-neoforge"; Jdk = $ResolvedJdk17; UseWrapper = $false },
+    @{ Name = "1.20.1-fabric";   Jdk = $ResolvedJdk17; UseWrapper = $false },
+    @{ Name = "1.21.1-neoforge"; Jdk = $ResolvedJdk21; UseWrapper = $false },
+    @{ Name = "1.21.1-fabric";   Jdk = $ResolvedJdk21; UseWrapper = $false },
+    @{ Name = "1.21.1-forge";    Jdk = $ResolvedJdk21; UseWrapper = $false },
+    @{ Name = "1.21.11-fabric";  Jdk = $ResolvedJdk21; UseWrapper = $true }
 )
 
 foreach ($t in $Targets) {
@@ -44,7 +45,8 @@ foreach ($t in $Targets) {
     Write-Host "=== Building $($t.Name) (JDK: $($t.Jdk)) ===" -ForegroundColor Cyan
     $env:JAVA_HOME = $t.Jdk
     Push-Location $dir
-    & $GradleExe build --no-daemon --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx2G"
+    $exe = if ($t.UseWrapper) { Join-Path $dir "gradlew.bat" } else { $GradleExe }
+    & $exe build --no-daemon --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx2G"
     $code = $LASTEXITCODE
     Pop-Location
     if ($code -ne 0) {
@@ -52,4 +54,4 @@ foreach ($t in $Targets) {
     }
 }
 
-Write-Host "All 7 RenderPulse targets built successfully!" -ForegroundColor Green
+Write-Host "All 8 RenderPulse targets built successfully!" -ForegroundColor Green

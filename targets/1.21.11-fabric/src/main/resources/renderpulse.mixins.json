@@ -1,0 +1,28 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.renderpulse.mixin",
+  "plugin": "com.renderpulse.mixin.RenderPulseMixinPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "BlockEntityRenderDispatcherMixin",
+    "EntityRenderDispatcherMixin",
+    "EntityRendererAccessor",
+    "GameRendererUpscaleMixin",
+    "GameRendererUpscaleTailMixin",
+    "LevelRendererChunkMixin",
+    "LevelRendererLightMixin",
+    "MinecraftGetTargetMixin",
+    "ParticleAccessor",
+    "ParticleEngineMixin",
+    "SingleQuadParticleMixin",
+    "SodiumChunkMixin",
+    "SodiumHiZMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}

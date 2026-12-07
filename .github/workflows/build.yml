@@ -43,6 +43,12 @@ jobs:
             java: '21'
             artifact: renderpulse-forge-1.21.1-*.jar
             loader: forge
+            gradle_version: '8.13'
+          - target: 1.21.11-fabric
+            java: '21'
+            artifact: renderpulse-fabric-1.21.11-*.jar
+            loader: fabric
+            gradle_version: '9.2.1'
 
     steps:
       - uses: actions/checkout@v4
@@ -53,10 +59,10 @@ jobs:
           distribution: 'temurin'
           java-version: ${{ matrix.java }}
 
-      - name: Setup Gradle 8.13
+      - name: Setup Gradle ${{ matrix.gradle_version || '8.13' }}
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.13'
+          gradle-version: ${{ matrix.gradle_version || '8.13' }}
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       - name: Build ${{ matrix.target }}

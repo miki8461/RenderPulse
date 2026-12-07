@@ -1,0 +1,431 @@
+package com.renderpulse.client;
+
+import com.renderpulse.config.RenderPulseConfigData;
+import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+import net.minecraft.client.renderer.culling.Frustum;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.util.IdentityHashMap;
+import java.util.List;
+
+/**
+ * MC 1.21.11 BER visibility & distance-tier evaluator.
+ * Protects Litematica/MaLiLib previews, CarryOn/held renders, Sable/VS2 subworlds,
+ * and no-model storage blocks (chests, shulker boxes, barrels, drawers) while
+ * applying smart pipe/detail/shadow-pass culling.
+ */
+public final class BerCullingHelper {
+
+    public enum Decision {
+        RENDER_FULL,
+        CULL
+    }
+
+    private enum Category {
+        NEVER_CULL,
+        PIPE,
+        DETAIL,
+        DEFAULT
+    }
+
+    private static final String[] PIPE_PREFIXES = {
+            "mekanism:basic_universal_cable",
+            "mekanism:advanced_universal_cable",
+            "mekanism:elite_universal_cable",
+            "mekanism:ultimate_universal_cable",
+            "mekanism:basic_pressurized_tube",
+            "mekanism:advanced_pressurized_tube",
+            "mekanism:elite_pressurized_tube",
+            "mekanism:ultimate_pressurized_tube",
+            "mekanism:basic_mechanical_pipe",
+            "mekanism:advanced_mechanical_pipe",
+            "mekanism:elite_mechanical_pipe",
+            "mekanism:ultimate_mechanical_pipe",
+            "mekanism:basic_logistical_transporter",
+            "mekanism:advanced_logistical_transporter",
+            "mekanism:elite_logistical_transporter",
+            "mekanism:ultimate_logistical_transporter",
+            "mekanism:basic_thermodynamic_conductor",
+            "mekanism:advanced_thermodynamic_conductor",
+            "mekanism:elite_thermodynamic_conductor",
+            "mekanism:ultimate_thermodynamic_conductor",
+            "pipez:",
+            "laserio:",
+            "enderio:conduit",
+            "ae2:cable_bus",
+            "xnet:",
+            "refinedstorage:cable",
+            "integrateddynamics:cable",
+            "modern_industrialization:pipe",
+            "techreborn:cable",
+            "oritech:pipe"
+    };
+
+    private static final String[] BUILTIN_NO_MODEL_PREFIXES = {
+            "minecraft:chest",
+            "minecraft:trapped_chest",
+            "minecraft:ender_chest",
+            "minecraft:shulker_box",
+            "minecraft:bed",
+            "minecraft:skull",
+            "minecraft:banner",
+            "minecraft:bell",
+            "minecraft:conduit",
+            "minecraft:decorated_pot",
+            "minecraft:mob_spawner",
+            "minecraft:copper_chest",
+            "lootr:",
+            "ironchest:",
+            "expandedstorage:",
+            "sophisticatedstorage:",
+            "draconicevolution:io_crystal"
+    };
+
+    private static final IdentityHashMap<BlockEntityType<?>, Category> CATEGORY_CACHE = new IdentityHashMap<>();
+    private static final IdentityHashMap<BlockEntityType<?>, Boolean> NO_MODEL_CACHE = new IdentityHashMap<>();
+    private static final IdentityHashMap<BlockEntityType<?>, Boolean> CREATE_SHADOW_CACHE = new IdentityHashMap<>();
+
+    private static int lastConfigHash = 0;
+    private static long lastHashCheckMs = 0L;
+    private static volatile Frustum currentFrustum = null;
+
+    private static boolean cachedMaster = true;
+    private static boolean cachedBerEnabled = true;
+    private static boolean cachedKeepNoModel = true;
+    private static boolean cachedGlobalFrustum = true;
+    private static boolean cachedShadowCull = true;
+    private static double cachedNearDistSq = 24.0 * 24.0;
+    private static double cachedPipeDistSq = 14.0 * 14.0;
+    private static double cachedDetailDistSq = 32.0 * 32.0;
+    private static double cachedDefaultDistSq = 48.0 * 48.0;
+    private static double cachedGlobalDistSq = 96.0 * 96.0;
+    private static double cachedMinPixels = 6.0;
+    private static int cachedScreenH = 1080;
+    private static double cachedTanHalfFov = Math.tan(Math.toRadians(35.0));
+
+    private BerCullingHelper() {}
+
+    public static void setCurrentFrustum(Frustum frustum) {
+        currentFrustum = frustum;
+    }
+
+    public static Frustum getCurrentFrustum() {
+        return currentFrustum;
+    }
+
+    public static void onFrameStart(Minecraft mc) {
+        cachedMaster = RenderPulseConfigData.masterEnabled;
+        cachedBerEnabled = RenderPulseConfigData.enableBerLodCulling;
+        cachedKeepNoModel = RenderPulseConfigData.keepNoModelBers;
+        cachedGlobalFrustum = RenderPulseConfigData.enableGlobalBerFrustumCulling;
+        cachedShadowCull = RenderPulseConfigData.enableShadowPassCulling;
+
+        double near = RenderPulseConfigData.nearFullDetailDistance;
+        double pipe = RenderPulseConfigData.pipeBerMaxDistance;
+        double detail = RenderPulseConfigData.detailBerMaxDistance;
+        double def = RenderPulseConfigData.defaultBerMaxDistance;
+        double glob = RenderPulseConfigData.globalBerMaxDistance;
+
+        cachedNearDistSq = near * near;
+        cachedPipeDistSq = pipe * pipe;
+        cachedDetailDistSq = detail * detail;
+        cachedDefaultDistSq = def * def;
+        cachedGlobalDistSq = glob * glob;
+        cachedMinPixels = RenderPulseConfigData.minScreenSizePixels;
+
+        if (mc != null) {
+            cachedScreenH = Math.max(1, mc.getWindow().getHeight());
+            cachedTanHalfFov = Math.tan(Math.toRadians(mc.options.fov().get() * 0.5));
+        }
+
+        long now = System.currentTimeMillis();
+        if (now - lastHashCheckMs >= 2000L) {
+            lastHashCheckMs = now;
+            syncConfigHash();
+        }
+    }
+
+    public static void invalidateCache() {
+        CATEGORY_CACHE.clear();
+        NO_MODEL_CACHE.clear();
+        CREATE_SHADOW_CACHE.clear();
+        lastHashCheckMs = 0L;
+    }
+
+    /**
+     * Returns true for schematic/Litematica previews, held/CarryOn BERs, GUI item BERs,
+     * and Create/VS2/Sable subworld BERs so they are never culled.
+     */
+    public static boolean isNonMainWorldBlockEntity(BlockEntity blockEntity) {
+        if (blockEntity == null || blockEntity.isRemoved()) return true;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null || blockEntity.getLevel() != mc.level) {
+            return true;
+        }
+        BlockPos pos = blockEntity.getBlockPos();
+        if (mc.level.getBlockEntity(pos) != blockEntity) {
+            return true;
+        }
+        return ModCompatRules.isShipyardBlockCoords(pos.getX(), pos.getZ())
+                || SableCompat.isBlockEntityInSubLevel(blockEntity);
+    }
+
+    public static boolean isNeverCull(BlockEntity be) {
+        return getCategory(be.getType()) == Category.NEVER_CULL;
+    }
+
+    private static void syncConfigHash() {
+        List<? extends String> never = RenderPulseConfigData.neverCullIds;
+        List<? extends String> detail = RenderPulseConfigData.detailBerPrefixes;
+        List<? extends String> proxy = RenderPulseConfigData.proxyBoxPrefixes;
+        int hash = (never.hashCode() * 31 + detail.hashCode()) * 31 + proxy.hashCode();
+        if (hash != lastConfigHash) {
+            CATEGORY_CACHE.clear();
+            NO_MODEL_CACHE.clear();
+            CREATE_SHADOW_CACHE.clear();
+            lastConfigHash = hash;
+        }
+    }
+
+    private static Category getCategory(BlockEntityType<?> type) {
+        Category cached = CATEGORY_CACHE.get(type);
+        if (cached != null) return cached;
+
+        List<? extends String> never = RenderPulseConfigData.neverCullIds;
+        List<? extends String> detail = RenderPulseConfigData.detailBerPrefixes;
+        String id = RenderPulseProfiler.getTypeId(type);
+        Category result = Category.DEFAULT;
+
+        if (ModCompatRules.isBuiltinNeverCullId(id)) {
+            result = Category.NEVER_CULL;
+        }
+        if (result == Category.DEFAULT) {
+            for (String n : never) {
+                if (!n.isEmpty() && id.equals(n)) {
+                    result = Category.NEVER_CULL;
+                    break;
+                }
+            }
+        }
+        if (result == Category.DEFAULT) {
+            for (String p : PIPE_PREFIXES) {
+                if (id.equals(p) || id.startsWith(p)) {
+                    result = Category.PIPE;
+                    break;
+                }
+            }
+        }
+        if (result == Category.DEFAULT && !ModCompatRules.isLegacyCreateDetailOverride(id)) {
+            for (String prefix : detail) {
+                if (!prefix.isEmpty() && (id.equals(prefix) || id.startsWith(prefix))) {
+                    result = Category.DETAIL;
+                    break;
+                }
+            }
+        }
+        CATEGORY_CACHE.put(type, result);
+        return result;
+    }
+
+    private static boolean isCreateShadowDetail(BlockEntityType<?> type) {
+        Boolean cached = CREATE_SHADOW_CACHE.get(type);
+        if (cached != null) return cached;
+        boolean res = ModCompatRules.isCreateShadowDetailId(RenderPulseProfiler.getTypeId(type));
+        CREATE_SHADOW_CACHE.put(type, res);
+        return res;
+    }
+
+    private static boolean isNoModelEligible(BlockEntityType<?> type) {
+        Boolean cached = NO_MODEL_CACHE.get(type);
+        if (cached != null) return cached;
+        String id = RenderPulseProfiler.getTypeId(type);
+        boolean res = false;
+        for (String bp : BUILTIN_NO_MODEL_PREFIXES) {
+            if (id.equals(bp) || id.startsWith(bp)) {
+                res = true;
+                break;
+            }
+        }
+        if (!res) {
+            for (String prefix : RenderPulseConfigData.proxyBoxPrefixes) {
+                if (!prefix.isEmpty() && (id.equals(prefix) || id.startsWith(prefix))) {
+                    res = true;
+                    break;
+                }
+            }
+        }
+        NO_MODEL_CACHE.put(type, res);
+        return res;
+    }
+
+    public static <T extends BlockEntity> Decision evaluate(T blockEntity, BlockEntityRenderer<T, ?> renderer, Camera camera) {
+        if (!cachedMaster || !cachedBerEnabled || camera == null || isNonMainWorldBlockEntity(blockEntity)) {
+            return Decision.RENDER_FULL;
+        }
+
+        BlockEntityType<?> type = blockEntity.getType();
+        Category category = getCategory(type);
+        if (category == Category.NEVER_CULL) {
+            return Decision.RENDER_FULL;
+        }
+
+        Vec3 camPos = camera.position();
+        BlockPos pos = blockEntity.getBlockPos();
+        double dx = (pos.getX() + 0.5) - camPos.x;
+        double dy = (pos.getY() + 0.5) - camPos.y;
+        double dz = (pos.getZ() + 0.5) - camPos.z;
+        double distSq = dx * dx + dy * dy + dz * dz;
+
+        boolean shadowPass = OculusCompat.isRenderingShadows();
+        boolean isOffscreenRenderer = renderer != null && renderer.shouldRenderOffScreen();
+
+        if (shadowPass && cachedShadowCull) {
+            if (category == Category.PIPE) {
+                if (distSq > 36.0) return Decision.CULL;
+            } else if (category == Category.DETAIL) {
+                if (distSq > 144.0) return Decision.CULL;
+            } else if (isCreateShadowDetail(type)) {
+                if (distSq > 256.0) return Decision.CULL;
+            } else if (isNoModelEligible(type)) {
+                if (distSq > 324.0) return Decision.CULL;
+            } else if (!isOffscreenRenderer && distSq > 1024.0) {
+                AABB b = getRenderBoundingBox(renderer, blockEntity);
+                if (b == null || b.getSize() <= 2.5) {
+                    return Decision.CULL;
+                }
+            }
+        }
+
+        if (cachedKeepNoModel && (isNoModelEligible(type)
+                || (category != Category.DETAIL && category != Category.PIPE
+                    && blockEntity.getBlockState().getRenderShape() != RenderShape.MODEL))) {
+            return Decision.RENDER_FULL;
+        }
+
+        if (category == Category.PIPE && distSq > cachedPipeDistSq) {
+            return Decision.CULL;
+        }
+
+        if (distSq <= cachedNearDistSq) {
+            return Decision.RENDER_FULL;
+        }
+
+        if (isOffscreenRenderer && cachedGlobalFrustum && !shadowPass && hasAccurateRenderBounds()) {
+            Frustum frustum = currentFrustum;
+            if (frustum != null) {
+                AABB raw = getRenderBoundingBox(renderer, blockEntity);
+                if (raw != null && !isInfiniteAabb(raw) && raw.getSize() <= 48.0 && !isDefaultUnitBox(raw, pos)) {
+                    if (!frustum.isVisible(raw)) {
+                        return Decision.CULL;
+                    }
+                }
+            }
+        }
+
+        if (distSq > cachedGlobalDistSq) {
+            return Decision.CULL;
+        }
+
+        double maxDistSq = isOffscreenRenderer
+                ? cachedGlobalDistSq
+                : (category == Category.DETAIL ? cachedDetailDistSq : cachedDefaultDistSq);
+        if (distSq > maxDistSq) {
+            return Decision.CULL;
+        }
+
+        if (!isOffscreenRenderer && cachedMinPixels > 0.0 && cachedTanHalfFov > 0.0) {
+            double dist = Math.sqrt(distSq);
+            double worldHeightAtDist = 2.0 * dist * cachedTanHalfFov;
+            if (worldHeightAtDist > 0.001) {
+                AABB rawBox = getRenderBoundingBox(renderer, blockEntity);
+                double approxSize = 1.0;
+                if (rawBox != null && Double.isFinite(rawBox.minX) && Double.isFinite(rawBox.maxX)) {
+                    approxSize = Math.max(0.4, Math.min(8.0, rawBox.getSize()));
+                }
+                double projectedPx = (approxSize / worldHeightAtDist) * cachedScreenH;
+                if (projectedPx < cachedMinPixels) {
+                    return Decision.CULL;
+                }
+            }
+        }
+
+        return Decision.RENDER_FULL;
+    }
+
+    private static volatile boolean berBoundsChecked = false;
+    private static volatile MethodHandle berRendererBoundsHandle = null;
+    private static volatile MethodHandle beBoundsHandle = null;
+
+    private static void ensureBoundsHandles() {
+        if (!berBoundsChecked) {
+            berBoundsChecked = true;
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            try {
+                berRendererBoundsHandle = lookup.unreflect(
+                        BlockEntityRenderer.class.getMethod("getRenderBoundingBox", BlockEntity.class));
+            } catch (Throwable ignored) {
+                berRendererBoundsHandle = null;
+            }
+            try {
+                beBoundsHandle = lookup.unreflect(
+                        BlockEntity.class.getMethod("getRenderBoundingBox"));
+            } catch (Throwable ignored) {
+                beBoundsHandle = null;
+            }
+        }
+    }
+
+    public static boolean hasAccurateRenderBounds() {
+        ensureBoundsHandles();
+        return berRendererBoundsHandle != null || beBoundsHandle != null;
+    }
+
+    public static boolean isInfiniteAabb(AABB aabb) {
+        return aabb == null
+                || !Double.isFinite(aabb.minX) || !Double.isFinite(aabb.maxX)
+                || !Double.isFinite(aabb.minY) || !Double.isFinite(aabb.maxY)
+                || !Double.isFinite(aabb.minZ) || !Double.isFinite(aabb.maxZ);
+    }
+
+    public static boolean isInfiniteOrOversizedAabb(AABB aabb) {
+        return isInfiniteAabb(aabb)
+                || aabb.getXsize() > 64.0 || aabb.getYsize() > 64.0 || aabb.getZsize() > 64.0;
+    }
+
+    public static <T extends BlockEntity> AABB getRenderBoundingBox(BlockEntityRenderer<T, ?> renderer, T be) {
+        ensureBoundsHandles();
+        MethodHandle handle = berRendererBoundsHandle;
+        if (handle != null && renderer != null && be != null) {
+            try {
+                Object res = handle.invoke(renderer, be);
+                if (res instanceof AABB aabb) {
+                    return aabb;
+                }
+            } catch (Throwable ignored) {}
+        }
+        MethodHandle beHandle = beBoundsHandle;
+        if (beHandle != null && be != null) {
+            try {
+                Object res = beHandle.invoke(be);
+                if (res instanceof AABB aabb) {
+                    return aabb;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return be != null ? new AABB(be.getBlockPos()) : null;
+    }
+
+    private static boolean isDefaultUnitBox(AABB aabb, BlockPos pos) {
+        return aabb.minX == pos.getX() && aabb.minY == pos.getY() && aabb.minZ == pos.getZ()
+                && aabb.maxX == pos.getX() + 1.0 && aabb.maxY == pos.getY() + 1.0 && aabb.maxZ == pos.getZ() + 1.0;
+    }
+}

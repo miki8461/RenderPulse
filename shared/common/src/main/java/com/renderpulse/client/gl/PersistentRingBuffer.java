@@ -1,10 +1,10 @@
 package com.renderpulse.client.gl;
 
-import com.mojang.blaze3d.platform.GlStateManager;
 import com.renderpulse.platform.RenderPulsePlatform;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.ARBBufferStorage;
 import org.lwjgl.opengl.GL;
+import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL32;
@@ -47,15 +47,15 @@ public final class PersistentRingBuffer {
     public boolean ensureInitialized() {
         if (initialized) return bufferId != 0;
         initialized = true;
-        int prevVbo = GlStateManager._getInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+        int prevVbo = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
         try {
-            bufferId = GlStateManager._glGenBuffers();
+            bufferId = GL15.glGenBuffers();
             if (bufferId == 0) {
                 return false;
             }
             GLCapabilities caps = GL.getCapabilities();
             long totalBytes = (long) slotSizeBytes * SLOTS;
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, bufferId);
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, bufferId);
 
             if (caps.OpenGL44 || caps.GL_ARB_buffer_storage) {
                 int storageFlags = GL30.GL_MAP_WRITE_BIT
@@ -78,10 +78,10 @@ public final class PersistentRingBuffer {
                     persistentActive = true;
                 } else {
                     RenderPulsePlatform.LOGGER.warn("glMapBufferRange returned null; falling back to STREAM_DRAW.");
-                    GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-                    GlStateManager._glDeleteBuffers(bufferId);
-                    bufferId = GlStateManager._glGenBuffers();
-                    GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, bufferId);
+                    GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+                    GL15.glDeleteBuffers(bufferId);
+                    bufferId = GL15.glGenBuffers();
+                    GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, bufferId);
                 }
             }
 
@@ -95,16 +95,16 @@ public final class PersistentRingBuffer {
             mappedBytes = null;
             mappedFloats = null;
             if (bufferId != 0) {
-                GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-                GlStateManager._glDeleteBuffers(bufferId);
-                bufferId = GlStateManager._glGenBuffers();
+                GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+                GL15.glDeleteBuffers(bufferId);
+                bufferId = GL15.glGenBuffers();
             }
             if (bufferId != 0 && fallbackBuf == null) {
                 fallbackBuf = BufferUtils.createFloatBuffer(65536);
             }
             return bufferId != 0;
         } finally {
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, prevVbo);
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, prevVbo);
         }
     }
 
@@ -144,7 +144,7 @@ public final class PersistentRingBuffer {
         int targetVbo;
         if (persistentActive) {
             if (overflowBufferId == 0) {
-                overflowBufferId = GlStateManager._glGenBuffers();
+                overflowBufferId = GL15.glGenBuffers();
                 if (overflowBufferId == 0) {
                     return -1L;
                 }
@@ -162,7 +162,7 @@ public final class PersistentRingBuffer {
         fallbackBuf.put(src, 0, floatCount);
         fallbackBuf.flip();
 
-        GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, targetVbo);
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, targetVbo);
         GL15.glBufferData(GL15.GL_ARRAY_BUFFER, fallbackBuf, GL15.GL_STREAM_DRAW);
         lastWriteBufferId = targetVbo;
         return 0L;
@@ -199,16 +199,16 @@ public final class PersistentRingBuffer {
         }
         if (bufferId != 0) {
             if (persistentActive) {
-                int prevVbo = GlStateManager._getInteger(GL15.GL_ARRAY_BUFFER_BINDING);
-                GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, bufferId);
+                int prevVbo = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+                GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, bufferId);
                 GL15.glUnmapBuffer(GL15.GL_ARRAY_BUFFER);
-                GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, prevVbo);
+                GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, prevVbo);
             }
-            GlStateManager._glDeleteBuffers(bufferId);
+            GL15.glDeleteBuffers(bufferId);
             bufferId = 0;
         }
         if (overflowBufferId != 0) {
-            GlStateManager._glDeleteBuffers(overflowBufferId);
+            GL15.glDeleteBuffers(overflowBufferId);
             overflowBufferId = 0;
         }
         lastWriteBufferId = 0;

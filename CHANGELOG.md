@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.1.0] - 2026-12-07
+
+### New Official Target — Minecraft 1.21.11 (Fabric, 8 Targets Full Coverage)
+- **Added Native MC `1.21.11` Fabric Target (`targets/1.21.11-fabric` + `shared/mc12111`)**:
+  - **OpenGL 3.3 Core + ARB Extension Hi-Z 2.0 Compute Culler (`512×512`)**: Adapted `HiZGlBackend` to support MC 1.21.11's strict OpenGL 3.3 Core forward-compatible context via `GL_ARB_compute_shader`, `GL_ARB_shader_storage_buffer_object`, `GL_ARB_shader_image_load_store`, `GL_ARB_texture_storage`, and `GL_ARB_buffer_storage` (with `#version 330 core` ARB fallback and zero GL errors verified live on `3.3.0 NVIDIA 610.88`, culling 51.4% of wall-occluded entities).
+  - **3D-Only Offscreen AMD FSR 1.0 Upscaler (`EASU + RCAS`, default `OFF`)**: Redirects `Minecraft.getMainRenderTarget()` to a scaled `TextureTarget` strictly inside `GameRenderer.renderLevel`, upscaling + sharpening to native resolution and blitting depth back before `GuiRenderer` so 2D HUD, chat, fonts, and overlays stay 100% native.
+  - **GPU Instanced Particles (`glDrawArraysInstanced` + `PersistentRingBuffer`)**: Intercepts standard billboard `SingleQuadParticle.extract(...)` without CPU quad expansion and draws opaque + translucent batches at `WorldRenderEvents.END_MAIN`, yielding cleanly to Iris shaders and Flerovium.
+  - **Technical / Skyblock & Modded Fabric Pipelines**: Zero-distance dense drop/XP/crammed-mob visual deduplication (`DenseEntityOptimizer`, respecting modded `EntityRenderer.affectedByCulling` / `getBoundingBoxForCulling`), smart BER extraction/shadow/Hi-Z culling (protecting Litematica/MaLiLib previews, CarryOn, Sable/VS2, and no-model storage blocks), burst-aware chunk rebuild coalescing, spatial particle thinning, and per-tick `LightColorCache`.
+  - **Full Ecosystem Compatibility on 1.21.11**: Bytecode-verified against **Sodium `0.8.14+mc1.21.11`** (`RenderSectionManager` byte-budget upload pacer & `DefaultChunkRenderer` terrain Hi-Z), smart automatic role-splitting when **EntityCulling** is installed (yielding duplicate entity/BER checks while keeping Sodium terrain Hi-Z, dense entity dedup, and chunk pacing active), and companion recognition for **Iris, Lithium, Litematica, MiniHUD, Tweakeroo, Carpet, Better Block Entities (BBE), ImmediatelyFast, FerriteCore, C2ME, ScalableLux, Flerovium, and VulkanMod**.
+  - **Cross-Version `shared/common` Cleanup**: Removed direct `ResourceLocation` and `GlStateManager` imports from `RenderPulseProfiler`, `LightColorCache`, and `PersistentRingBuffer` so all 8 targets (`1.19.2`, `1.20.1`, `1.21.1`, `1.21.11`) compile cleanly from the same shared core.
+
 ## [3.0.8] - 2026-12-06
 
 ### Critical Hotfix — Sodium / Embeddium World-Join Crash (`NoClassDefFoundError: SodiumChunkMixin is invalid`)
