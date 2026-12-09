@@ -1,5 +1,33 @@
 # Changelog
 
+## [3.1.3] - 2026-12-08
+
+### Shader Hi-Z Compatibility, Fabric Multi-Block BER Bounds & Connected-Pipe Cache Refresh (All 8 Targets)
+- **Fixed Flickering / Permanently Missing Chests & Distant Terrain Under TAAU / World Curvature Shaders (e.g. `Photon` / `Photon-GAMS` on `1.20.1 Fabric`, All 8 Targets)**:
+  - Shader packs with internal **TAAU** (`taau_render_scale < 1.0`, e.g., Photon / Photon-GAMS Potato profile or user-enabled TAAU, Bliss, Solas, Kappa, etc.) pack rendered geometry depth into the bottom-left sub-rectangle of `depthtex0` while keeping native FBO dimensions, causing unscaled Hi-Z queries to read shifted depths of nearby walls/ceilings and cull unoccluded chests and distant terrain; **World Curvature** bends vertex positions away from flat AABBs.
+  - Added dual-layer automatic protection across all 8 targets (`OculusCompat`, `HiZShaders`, `HiZOcclusionCuller`, `HiZGlBackend`, `RenderPulseDiagnostics`):
+    - **Layer 1 (Instant Iris/Oculus Pack Option Inspection)**: Tracks live `ShaderPack` instance identity (`OculusCompat.getCurrentPackToken()`, so in-pack option edits also invalidate Hi-Z & BER VBO caches immediately) and inspects active pack options for `TAAU` / internal render-scale / `WORLD_CURVATURE` / vertex-distortion modes (excluding unrelated sub-pass options such as `CLOUDS_TEMPORAL_UPSCALING` or `VL_RENDER_SCALE`).
+    - **Layer 2 (Zero-Stall GPU Sub-Rect Depth Probe)**: Adds a lightweight 1-thread depth-bounds check inside `HiZShaders.OCCLUSION_COMP` writing to an extra coherent SSBO metadata slot; any shader pack rendering depth into a scaled sub-rectangle automatically yields Hi-Z within 1–3 frames without hardcoding pack names.
+- **Fixed Fabric Double Chest & Bed Disappearing Near Walls/Pillars (`mc1192`, `mc1201`, `mc1211`, `mc12111`)**:
+  - Vanilla `ChestRenderer` draws the entire `2×1×1` double chest from `ChestType.LEFT` (and `BedRenderer` from `BedPart.HEAD`), whereas Fabric lacks Forge's expanded `BlockEntity.getRenderBoundingBox()`, causing `BerCullingHelper` to test only the `1×1×1` `LEFT` half in Hi-Z and `CachedBerSection` frustum bounds.
+  - Added `expandMultiBlockBounds` using `ChestBlock.getConnectedDirection` and `BedBlock.getConnectedDirection` (plus opening `ShulkerBoxBlockEntity` inflation) across all 4 MC source trees.
+- **Hardened Hi-Z Anti-Flicker Guards & Connected BER Cache Invalidation (All 8 Targets)**:
+  - Upgraded BER & Entity Hi-Z culling to require a **2-frame consecutive occlusion streak** (and 2-frame streak for all chunk distances under active shaders), expanded near-field BER exemption to `4m` (`3m` for entities), tightened camera rotation/translation thresholds under shaders, and added a `±1` Hi-Z texel UV margin in `OCCLUSION_COMP` to absorb sub-pixel TAA jitter.
+  - Upgraded `LevelRendererChunkMixin.blockChanged` and `ClientPacketListenerMixin` (`mc1192`, `mc1201`, `mc1211`) to call zero-allocation `BerMeshCacheManager.invalidatePosAndNeighbors(pos)`, immediately refreshing neighboring cached Mekanism cable/pipe inner cores and newly paired double chests; added Mekanism logistical transporters (`mekanism:*_logistical_transporter`, `restrictive_transporter`, `diversion_transporter`) to `ModCompatRules.DYNAMIC_ECOSYSTEM_ID_PREFIXES` so moving items never freeze in static VBOs.
+
+## [3.1.2] - 2026-12-08
+
+### Visual & Compatibility Fixes — CozyUI Crosshair Black Box & Building Wands / Building Gadgets Incomplete Block Rendering (All 8 Targets)
+- **Fixed Crosshair Black Box Under GPU HUD Cache (`mc1192`, `mc1201`, `mc1211` — all 7 HUD-cache targets)**:
+  - Vanilla `Gui.renderCrosshair` renders with color-inversion blending (`ONE_MINUS_DST_COLOR / ONE_MINUS_SRC_COLOR, alpha: ONE / ZERO`). Resource packs such as **CozyUI** store an opaque-black `(0,0,0,255)` background around the crosshair sprite, which is transparent when blended directly onto the 3D scene but stamped `(0,0,0,1.0)` solid black into `GpuHudCache`'s cleared offscreen FBO.
+  - Added **Live Crosshair Passthrough** (`GuiCrosshairMixin` at priority `2000` + `GuiHudAccessor` `@Invoker("renderCrosshair")` + `GpuHudCache.renderCrosshairLive`): skips crosshair during offscreen HUD capture and draws it live directly onto the main target after HUD compositing, restoring true 3D color-inversion blending, smooth attack cooldown rendering, and zero black box while respecting crosshair-hiding mods.
+  - Added `ONE_MINUS_DST_COLOR / ONE_MINUS_SRC_COLOR` alpha preservation in `GlStateManagerBlendMixin` as a fallback safety net for third-party inverted HUD overlays, and included camera perspective (`getCameraType()`) in HUD cache fingerprinting.
+- **Fixed Incomplete / Missing Block Rendering with Building Wands & Building Gadgets (`mc1192`, `mc1201`, `mc1211`, `mc12111` — all 8 targets including `1.21.11-fabric`)**:
+  - **Nearby Player Exemption (`cheb <= 3` sections / ~48–64 blocks)**: `EmbeddiumChunkMixin`, `SodiumChunkMixin`, and `LevelRendererChunkMixin` now never coalesce chunk rebuilds near the player, guaranteeing 0ms immediate updates for Building Wands, Building Gadgets, Effortless Building, and hand-building.
+  - **Distant Coalescing Hardening**: Raised coalescing threshold to sustained bursts (`>= 4` rebuilds within `250ms`), added `mc.isSameThread()` guards, explicitly invoked Embeddium/Sodium `ClonedChunkSectionCache.invalidate(x, y, z)` before any deferred cancel (preventing neighbor sections from meshing stale snapshots), verified that the deferred flush hook is active before allowing any cancel (supporting both `updateChunks(Z)V` and `updateChunks()V` to prevent orphaned sections on any Embeddium/Rubidium/Sodium build), and increased deferred drain budget + capped heavy-frame flush threshold.
+  - **Hi-Z Section Streak Invalidation**: Added `HiZOcclusionCuller.invalidateChunkSection(x, y, z)` on chunk dirty/rebuild across all 8 targets so newly placed blocks are never occluded by previous-frame Hi-Z chunk streaks.
+  - **Building Mod BER Whitelist (`ModCompatRules`)**: Added `buildinggadgets:`, `buildinggadgets2:`, `constructionwand:`, `buildingwands:`, and `effortlessbuilding:` to dynamic ecosystem / never-cull lists so animated placement BlockEntities are never culled or frozen by BER caching.
+
 ## [3.1.1] - 2026-12-07
 
 ### Critical Hotfix — Firework Explosion & Modded Particle NPE Crash (All 8 Targets, Issue #6)

@@ -48,7 +48,12 @@ public final class ModCompatRules {
             "vs_",
             "clockwork:",
             "eureka:",
-            "trackwork:"
+            "trackwork:",
+            "buildinggadgets:",
+            "buildinggadgets2:",
+            "constructionwand:",
+            "buildingwands:",
+            "effortlessbuilding:"
     };
 
     private static final String[] CREATE_SHADOW_DETAIL_IDS = {
@@ -109,7 +114,18 @@ public final class ModCompatRules {
             "celestech:",
             "celestech_",
             "tacz:",
-            "slashblade:"
+            "slashblade:",
+            "buildinggadgets:",
+            "buildinggadgets2:",
+            "constructionwand:",
+            "buildingwands:",
+            "effortlessbuilding:",
+            "mekanism:basic_logistical_transporter",
+            "mekanism:advanced_logistical_transporter",
+            "mekanism:elite_logistical_transporter",
+            "mekanism:ultimate_logistical_transporter",
+            "mekanism:restrictive_transporter",
+            "mekanism:diversion_transporter"
     };
 
     private static final String[] DYNAMIC_RENDERER_PKG_PREFIXES = {

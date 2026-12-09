@@ -22,28 +22,28 @@ public abstract class ClientPacketListenerMixin {
     @Inject(method = "handleBlockEntityData", at = @At("TAIL"))
     private void renderpulse$onBlockEntityData(ClientboundBlockEntityDataPacket packet, CallbackInfo ci) {
         if (packet != null) {
-            BerMeshCacheManager.invalidatePos(packet.getPos());
+            BerMeshCacheManager.invalidatePosAndNeighbors(packet.getPos());
         }
     }
 
     @Inject(method = "handleBlockUpdate", at = @At("TAIL"))
     private void renderpulse$onBlockUpdate(ClientboundBlockUpdatePacket packet, CallbackInfo ci) {
         if (packet != null) {
-            BerMeshCacheManager.invalidatePos(packet.getPos());
+            BerMeshCacheManager.invalidatePosAndNeighbors(packet.getPos());
         }
     }
 
     @Inject(method = "handleBlockEvent", at = @At("TAIL"))
     private void renderpulse$onBlockEvent(ClientboundBlockEventPacket packet, CallbackInfo ci) {
         if (packet != null) {
-            BerMeshCacheManager.invalidatePos(packet.getPos());
+            BerMeshCacheManager.invalidatePosAndNeighbors(packet.getPos());
         }
     }
 
     @Inject(method = "handleChunkBlocksUpdate", at = @At("TAIL"))
     private void renderpulse$onSectionBlocksUpdate(ClientboundSectionBlocksUpdatePacket packet, CallbackInfo ci) {
         if (packet != null) {
-            packet.runUpdates((pos, state) -> BerMeshCacheManager.invalidatePos(pos));
+            packet.runUpdates((pos, state) -> BerMeshCacheManager.invalidatePosAndNeighbors(pos));
         }
     }
 

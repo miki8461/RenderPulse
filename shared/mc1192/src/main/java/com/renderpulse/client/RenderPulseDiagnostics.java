@@ -119,8 +119,9 @@ public final class RenderPulseDiagnostics {
         }
 
         String hizState = !RenderPulseConfigData.enableGpuHiZOcclusion ? "§cOFF"
+                : (HiZOcclusionCuller.isYieldedForShaderDistortion() ? ("§eYIELD(" + HiZOcclusionCuller.getShaderDistortionYieldReason() + ")")
                 : (HiZOcclusionCuller.isUnsupportedOrFailed() ? "§cUNSUPPORTED"
-                : (HiZOcclusionCuller.isHardwareSupported() ? "§a512x512" : "§eINIT"));
+                : (HiZOcclusionCuller.isHardwareSupported() ? "§a512x512" : "§eINIT")));
         send(source, String.format(Locale.ROOT,
                 "§e[Hi-Z 2.0 遮挡] %s §7| 机器/实体: §a%d§7/§f%d §7(§a%.1f%%§7) | 区块段: §a%d§7/§f%d §7(§a%.1f%%§7) | 保护: %s",
                 hizState, hizCulled, hizTested, hizPct,

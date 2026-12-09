@@ -42,6 +42,7 @@ final class HiZGlBackend {
     static final int HIZ_SIZE = 512;
     static final int HIZ_MIPS = 10;
     static final int MAX_OBJECTS = 12288;
+    static final int SLOT_VIS_STRIDE = MAX_OBJECTS + 1;
     static final int SLOTS = 3;
 
     private static final String ARB_GLSL_HEADER = """
@@ -73,6 +74,7 @@ final class HiZGlBackend {
     private int uDownDstSize = -1;
     private int uOccHizTex = -1, uOccViewProj = -1, uOccCount = -1;
     private int uOccInBase = -1, uOccOutBase = -1, uOccHizSize = -1, uOccMaxMip = -1;
+    private int uOccCheckSubRect = -1, uOccMetaOutIdx = -1;
 
     private final FloatBuffer matBuf = BufferUtils.createFloatBuffer(16);
 
@@ -127,6 +129,8 @@ final class HiZGlBackend {
             uOccOutBase = GL20.glGetUniformLocation(occProg, "uOutBase");
             uOccHizSize = GL20.glGetUniformLocation(occProg, "uHizSize");
             uOccMaxMip = GL20.glGetUniformLocation(occProg, "uMaxMip");
+            uOccCheckSubRect = GL20.glGetUniformLocation(occProg, "uCheckSubRect");
+            uOccMetaOutIdx = GL20.glGetUniformLocation(occProg, "uMetaOutIdx");
 
             hizTex = GL11.glGenTextures();
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
@@ -148,7 +152,7 @@ final class HiZGlBackend {
             ab.order(ByteOrder.nativeOrder());
             aabbMappedFloats = ab.asFloatBuffer();
 
-            long visBytes = (long) SLOTS * MAX_OBJECTS * 4L;
+            long visBytes = (long) SLOTS * SLOT_VIS_STRIDE * 4L;
             int visStorageFlags = GL30.GL_MAP_READ_BIT | GL44.GL_MAP_PERSISTENT_BIT | GL44.GL_MAP_COHERENT_BIT;
             visSsbo = GL15.glGenBuffers();
             GL15.glBindBuffer(GL43.GL_SHADER_STORAGE_BUFFER, visSsbo);
@@ -366,7 +370,7 @@ final class HiZGlBackend {
         }
     }
 
-    long dispatchOcclusionTest(Matrix4f viewProj, int writeSlot, int curCount) {
+    long dispatchOcclusionTest(Matrix4f viewProj, int writeSlot, int curCount, boolean checkSubRect) {
         int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
         int prevActiveTex = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
@@ -391,12 +395,15 @@ final class HiZGlBackend {
             matBuf.rewind();
             GL20.glUniformMatrix4fv(uOccViewProj, false, matBuf);
 
-            int baseObj = writeSlot * MAX_OBJECTS;
+            int inBase = writeSlot * MAX_OBJECTS;
+            int outBase = writeSlot * SLOT_VIS_STRIDE;
             GL20.glUniform1i(uOccCount, curCount);
-            GL20.glUniform1i(uOccInBase, baseObj);
-            GL20.glUniform1i(uOccOutBase, baseObj);
+            GL20.glUniform1i(uOccInBase, inBase);
+            GL20.glUniform1i(uOccOutBase, outBase);
             GL20.glUniform1i(uOccHizSize, HIZ_SIZE);
             GL20.glUniform1i(uOccMaxMip, HIZ_MIPS - 1);
+            if (uOccCheckSubRect >= 0) GL20.glUniform1i(uOccCheckSubRect, checkSubRect ? 1 : 0);
+            if (uOccMetaOutIdx >= 0) GL20.glUniform1i(uOccMetaOutIdx, outBase + MAX_OBJECTS);
 
             GL30.glBindBufferBase(GL43.GL_SHADER_STORAGE_BUFFER, 0, aabbSsbo);
             GL30.glBindBufferBase(GL43.GL_SHADER_STORAGE_BUFFER, 1, visSsbo);

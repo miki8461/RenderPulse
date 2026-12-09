@@ -105,6 +105,8 @@ public final class GpuHudCache {
     private static MethodHandle xaeroPreHandle = null;
     private static boolean xaeroPassthroughFailed = false;
     private static boolean renderingXaeroWaypointsLive = false;
+    private static boolean crosshairDeferred = false;
+    private static boolean renderingCrosshairLive = false;
 
     private static long statWindowStartNs = System.nanoTime();
     private static int totalFrames = 0;
@@ -131,6 +133,14 @@ public final class GpuHudCache {
 
     public static boolean isRenderingXaeroWaypointsLive() {
         return renderingXaeroWaypointsLive;
+    }
+
+    public static boolean isRenderingCrosshairLive() {
+        return renderingCrosshairLive;
+    }
+
+    public static void markCrosshairDeferred() {
+        crosshairDeferred = true;
     }
 
     public static boolean registerXaeroWaypointsHost(Object clientEvents) {
@@ -202,6 +212,8 @@ public final class GpuHudCache {
         xaeroPreHandle = null;
         xaeroPassthroughFailed = false;
         renderingXaeroWaypointsLive = false;
+        crosshairDeferred = false;
+        renderingCrosshairLive = false;
         if (hudTarget != null) {
             hudTarget.destroyBuffers();
             hudTarget = null;
@@ -353,6 +365,7 @@ public final class GpuHudCache {
             recordFrame(true, now);
             renderXaeroWaypointsLive(outTarget, gg, partialTick);
             compositeOnto(outTarget);
+            renderCrosshairLive(mc, outTarget, gg);
             renderYsmExtraPlayerLive(mc, gg, partialTick);
             return true;
         }
@@ -364,6 +377,7 @@ public final class GpuHudCache {
         lastSelectedSlot = curSlot;
         lastRefreshNs = now;
         captureStartNs = now;
+        crosshairDeferred = false;
         capturingHud = true;
 
         hudTarget.bindWrite(true);
@@ -409,9 +423,11 @@ public final class GpuHudCache {
         prevTarget = null;
         if (dst != null) {
             if (cacheValid) {
+                Minecraft mc = Minecraft.getInstance();
                 renderXaeroWaypointsLive(dst, gg, partialTick);
                 compositeOnto(dst);
-                renderYsmExtraPlayerLive(Minecraft.getInstance(), gg, partialTick);
+                renderCrosshairLive(mc, dst, gg);
+                renderYsmExtraPlayerLive(mc, gg, partialTick);
             } else {
                 dst.bindWrite(true);
             }
@@ -440,6 +456,36 @@ public final class GpuHudCache {
         } finally {
             RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
             renderingXaeroWaypointsLive = false;
+        }
+    }
+
+    private static void renderCrosshairLive(Minecraft mc, RenderTarget dst, GuiGraphics gg) {
+        if (!crosshairDeferred || mc == null || mc.gui == null || dst == null) {
+            return;
+        }
+        renderingCrosshairLive = true;
+        try {
+            dst.bindWrite(true);
+            RenderSystem.disableScissor();
+            RenderSystem.colorMask(true, true, true, true);
+            RenderSystem.disableDepthTest();
+            RenderSystem.depthMask(false);
+            RenderSystem.enableBlend();
+            RenderSystem.defaultBlendFunc();
+            RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+            ((GuiHudAccessor) mc.gui).renderpulse$invokeRenderCrosshair(gg);
+            gg.flush();
+        } catch (Throwable t) {
+            RenderPulsePlatform.LOGGER.warn("Live crosshair passthrough failed; disabling deferred crosshair: {}", t.toString());
+            crosshairDeferred = false;
+        } finally {
+            RenderSystem.defaultBlendFunc();
+            RenderSystem.disableBlend();
+            RenderSystem.depthMask(true);
+            RenderSystem.depthFunc(GL11.GL_LEQUAL);
+            RenderSystem.enableDepthTest();
+            RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+            renderingCrosshairLive = false;
         }
     }
 
@@ -569,6 +615,7 @@ public final class GpuHudCache {
         h = 31 * h + itemHash(p.getOffhandItem());
         h = 31 * h + hitResultHash(mc.hitResult);
         h = 31 * h + RenderPulseProfiler.getSnapshotVersion();
+        h = 31 * h + mc.options.getCameraType().ordinal();
         h = 31 * h + (mc.options.keyPlayerList.isDown() ? 1 : 0);
         if (mc.gui != null) {
             GuiHudAccessor gha = (GuiHudAccessor) mc.gui;

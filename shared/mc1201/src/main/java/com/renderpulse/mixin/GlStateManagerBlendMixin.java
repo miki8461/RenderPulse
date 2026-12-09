@@ -31,7 +31,10 @@ public abstract class GlStateManagerBlendMixin {
         if (srcRgb == GL11.GL_SRC_ALPHA && dstRgb == GL11.GL_ONE_MINUS_SRC_ALPHA) {
             newSrcA = GL11.GL_ONE;
             newDstA = GL11.GL_ONE_MINUS_SRC_ALPHA;
-        } else if (srcRgb == GL11.GL_ZERO && srcAlpha == GL11.GL_ONE && dstAlpha == GL11.GL_ZERO) {
+        } else if ((srcRgb == GL11.GL_ZERO
+                || srcRgb == GL11.GL_ONE_MINUS_DST_COLOR
+                || dstRgb == GL11.GL_ONE_MINUS_SRC_COLOR)
+                && srcAlpha == GL11.GL_ONE && dstAlpha == GL11.GL_ZERO) {
             newSrcA = GL11.GL_ZERO;
             newDstA = GL11.GL_ONE;
         }

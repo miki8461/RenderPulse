@@ -6,9 +6,15 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -408,7 +414,7 @@ public final class BerCullingHelper {
             try {
                 Object res = handle.invoke(renderer, be);
                 if (res instanceof AABB aabb) {
-                    return aabb;
+                    return expandMultiBlockBounds(be, aabb);
                 }
             } catch (Throwable ignored) {}
         }
@@ -417,11 +423,36 @@ public final class BerCullingHelper {
             try {
                 Object res = beHandle.invoke(be);
                 if (res instanceof AABB aabb) {
-                    return aabb;
+                    return expandMultiBlockBounds(be, aabb);
                 }
             } catch (Throwable ignored) {}
         }
-        return be != null ? new AABB(be.getBlockPos()) : null;
+        return be != null ? expandMultiBlockBounds(be, new AABB(be.getBlockPos())) : null;
+    }
+
+    private static AABB expandMultiBlockBounds(BlockEntity be, AABB base) {
+        if (be == null || base == null || isInfiniteAabb(base)) {
+            return base;
+        }
+        BlockState state = be.getBlockState();
+        if (state != null) {
+            if (state.hasProperty(ChestBlock.TYPE) && state.hasProperty(ChestBlock.FACING)
+                    && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+                Direction connected = ChestBlock.getConnectedDirection(state);
+                if (connected != null) {
+                    base = base.minmax(new AABB(be.getBlockPos().relative(connected)));
+                }
+            } else if (state.hasProperty(BedBlock.PART) && state.hasProperty(BedBlock.FACING)) {
+                Direction connected = BedBlock.getConnectedDirection(state);
+                if (connected != null) {
+                    base = base.minmax(new AABB(be.getBlockPos().relative(connected)));
+                }
+            }
+        }
+        if (be instanceof ShulkerBoxBlockEntity shulker && shulker.getProgress(1.0f) > 0.001f) {
+            base = base.inflate(0.5);
+        }
+        return base;
     }
 
     private static boolean isDefaultUnitBox(AABB aabb, BlockPos pos) {

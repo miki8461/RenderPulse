@@ -15,6 +15,7 @@
     "GameRendererUpscaleMixin",
     "GameRendererUpscaleTailMixin",
     "GlStateManagerBlendMixin",
+    "GuiCrosshairMixin",
     "GuiCacheMixin",
     "GuiCacheTailMixin",
     "GuiHudAccessor",

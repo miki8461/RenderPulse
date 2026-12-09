@@ -143,6 +143,7 @@ public final class BerMeshCacheManager {
     private static boolean capturing = false;
     private static boolean lastShaderActive = false;
     private static String lastShaderPackName = "";
+    private static Object lastShaderPackToken = null;
     private static ClientLevel lastLevel = null;
     private static boolean disabledOnError = false;
     private static int captureWarnLogsLeft = 5;
@@ -223,9 +224,12 @@ public final class BerMeshCacheManager {
         ClientLevel curLevel = Minecraft.getInstance().level;
         boolean shaderNow = OculusCompat.isShaderPackInUse();
         String curPack = shaderNow ? OculusCompat.getCurrentShaderPackName() : "";
-        if (shaderNow != lastShaderActive || !curPack.equals(lastShaderPackName) || curLevel != lastLevel) {
+        Object curPackToken = shaderNow ? OculusCompat.getCurrentPackToken() : null;
+        if (shaderNow != lastShaderActive || curPackToken != lastShaderPackToken
+                || !curPack.equals(lastShaderPackName) || curLevel != lastLevel) {
             lastShaderActive = shaderNow;
             lastShaderPackName = curPack;
+            lastShaderPackToken = curPackToken;
             lastLevel = curLevel;
             invalidateAll();
             ShadowBerCacheBridge.resetErrorFlag();
@@ -710,6 +714,22 @@ public final class BerMeshCacheManager {
         if (pos != null) {
             invalidatePos(pos.asLong());
         }
+    }
+
+    public static void invalidatePosAndNeighbors(BlockPos pos) {
+        if (pos == null || PROBES.isEmpty()) {
+            return;
+        }
+        int x = pos.getX();
+        int y = pos.getY();
+        int z = pos.getZ();
+        invalidatePos(BlockPos.asLong(x, y, z));
+        invalidatePos(BlockPos.asLong(x + 1, y, z));
+        invalidatePos(BlockPos.asLong(x - 1, y, z));
+        invalidatePos(BlockPos.asLong(x, y + 1, z));
+        invalidatePos(BlockPos.asLong(x, y - 1, z));
+        invalidatePos(BlockPos.asLong(x, y, z + 1));
+        invalidatePos(BlockPos.asLong(x, y, z - 1));
     }
 
     public static void invalidatePos(long posLong) {

@@ -88,8 +88,9 @@ public final class RenderPulseDiagnostics {
         send(source, "§e[已联动/兼容模组] §f" + (detectedMods.isEmpty() ? "纯原版 Fabric" : String.join(", ", detectedMods)));
 
         String hizState = !RenderPulseConfigData.enableGpuHiZOcclusion ? "§cOFF"
+                : (HiZOcclusionCuller.isYieldedForShaderDistortion() ? ("§eYIELD(" + HiZOcclusionCuller.getShaderDistortionYieldReason() + ")")
                 : (HiZOcclusionCuller.isUnsupportedOrFailed() ? "§cUNSUPPORTED"
-                : (HiZOcclusionCuller.isHardwareSupported() ? "§a512x512" : "§eINIT"));
+                : (HiZOcclusionCuller.isHardwareSupported() ? "§a512x512" : "§eINIT")));
         String ecNote = HiZOcclusionCuller.isExternalEntityCullingPresent() ? " §b[EntityCulling分工:专注地形Hi-Z]" : "";
         send(source, String.format(Locale.ROOT,
                 "§e[Hi-Z 2.0 遮挡] %s%s §7| 机器/实体: §a%d§7/§f%d §7(§a%.1f%%§7) | 区块段: §a%d§7/§f%d §7(§a%.1f%%§7)",

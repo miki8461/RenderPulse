@@ -32,9 +32,10 @@ import java.nio.IntBuffer;
 public final class HiZOcclusionCuller {
 
     private static final int MAX_OBJECTS = HiZGlBackend.MAX_OBJECTS;
+    private static final int SLOT_VIS_STRIDE = HiZGlBackend.SLOT_VIS_STRIDE;
     private static final int MAX_CHUNK_SUBMISSIONS = 8192;
     private static final int SLOTS = HiZGlBackend.SLOTS;
-    private static final float AABB_INFLATE = 0.06f;
+    private static final float AABB_INFLATE = 0.12f;
     private static final float CHUNK_AABB_INFLATE = 0.5f;
 
     private static final HiZGlBackend GL_BACKEND = new HiZGlBackend();
@@ -50,8 +51,10 @@ public final class HiZOcclusionCuller {
     private static final float[] SLOT_LOOK_Y = new float[SLOTS];
     private static final float[] SLOT_LOOK_Z = new float[SLOTS];
 
-    private static final Long2ByteOpenHashMap BER_VIS = new Long2ByteOpenHashMap();
-    private static final Int2ByteOpenHashMap ENT_VIS = new Int2ByteOpenHashMap();
+    private static Long2ByteOpenHashMap berStreakFront = new Long2ByteOpenHashMap();
+    private static Long2ByteOpenHashMap berStreakBack = new Long2ByteOpenHashMap();
+    private static Int2ByteOpenHashMap entStreakFront = new Int2ByteOpenHashMap();
+    private static Int2ByteOpenHashMap entStreakBack = new Int2ByteOpenHashMap();
     private static Long2ByteOpenHashMap chunkStreakFront = new Long2ByteOpenHashMap();
     private static Long2ByteOpenHashMap chunkStreakBack = new Long2ByteOpenHashMap();
     private static final LongOpenHashSet SUBMITTED_CHUNKS = new LongOpenHashSet(1024);
@@ -64,7 +67,9 @@ public final class HiZOcclusionCuller {
     private static boolean allowOcclusionThisFrame = false;
     private static boolean allowNearChunkOcclusionThisFrame = false;
     private static boolean allowChunkOcclusionThisFrame = false;
+    private static boolean frameShaderActive = false;
     private static boolean framePathTracingShader = false;
+    private static float frameObjInflate = AABB_INFLATE;
     private static float frameChunkInflate = CHUNK_AABB_INFLATE;
 
     private static double frameCamX, frameCamY, frameCamZ;
@@ -98,13 +103,21 @@ public final class HiZOcclusionCuller {
     private static Object cachedLevelRef = null;
     private static Object lastBeginLevel = null;
     private static String lastBeginPackName = "";
+    private static Object lastBeginPackToken = null;
+    private static boolean gpuDetectedSubRect = false;
+    private static int gpuDetectedSubRectCutoff = 0;
+    private static int subRectDetectStreak = 0;
+    private static boolean loggedShaderDistortionYield = false;
+    private static volatile String activeShaderYieldReason = null;
     private static boolean loggedSubworldChunkYield = false;
     private static boolean entityCullingChecked = false;
     private static boolean entityCullingPresent = false;
 
     static {
-        BER_VIS.defaultReturnValue((byte) 1);
-        ENT_VIS.defaultReturnValue((byte) 1);
+        berStreakFront.defaultReturnValue((byte) 0);
+        berStreakBack.defaultReturnValue((byte) 0);
+        entStreakFront.defaultReturnValue((byte) 0);
+        entStreakBack.defaultReturnValue((byte) 0);
         chunkStreakFront.defaultReturnValue((byte) 0);
         chunkStreakBack.defaultReturnValue((byte) 0);
     }
@@ -119,6 +132,8 @@ public final class HiZOcclusionCuller {
     public static boolean isAllowingOcclusionThisFrame() { return allowOcclusionThisFrame; }
     public static boolean isAllowingChunkOcclusionThisFrame() { return allowChunkOcclusionThisFrame; }
     public static boolean isUnsupportedOrFailed() { return GL_BACKEND.unsupportedOrFailed; }
+    public static boolean isYieldedForShaderDistortion() { return activeShaderYieldReason != null; }
+    public static String getShaderDistortionYieldReason() { return activeShaderYieldReason != null ? activeShaderYieldReason : ""; }
     public static boolean hasHarvested() { return hasHarvestedResults; }
     public static int getLastHarvestedCount() { return lastHarvestedCount; }
     public static int getLastHarvestedZeroCount() { return lastHarvestedZeroCount; }
@@ -128,6 +143,7 @@ public final class HiZOcclusionCuller {
 
     public static boolean isActive() {
         return !GL_BACKEND.unsupportedOrFailed
+                && activeShaderYieldReason == null
                 && RenderPulseConfigData.masterEnabled
                 && RenderPulseConfigData.enableGpuHiZOcclusion
                 && !RenderPulsePlatform.isVulkanModPresent()
@@ -182,16 +198,10 @@ public final class HiZOcclusionCuller {
         acceptingSubmissions = false;
 
         if (!RenderPulseConfigData.masterEnabled || !RenderPulseConfigData.enableGpuHiZOcclusion) {
-            if (hasHarvestedResults || !BER_VIS.isEmpty() || !ENT_VIS.isEmpty() || !chunkStreakFront.isEmpty()) {
+            if (hasHarvestedResults || !berStreakFront.isEmpty() || !entStreakFront.isEmpty() || !chunkStreakFront.isEmpty()) {
                 clearVisibilityState();
             }
-            allowOcclusionThisFrame = false;
-            allowNearChunkOcclusionThisFrame = false;
-            allowChunkOcclusionThisFrame = false;
-            return;
-        }
-
-        if (cam == null || viewMat == null || projMat == null || !isActive() || !GL_BACKEND.ensureResources()) {
+            activeShaderYieldReason = null;
             allowOcclusionThisFrame = false;
             allowNearChunkOcclusionThisFrame = false;
             allowChunkOcclusionThisFrame = false;
@@ -200,11 +210,50 @@ public final class HiZOcclusionCuller {
 
         Minecraft mc = Minecraft.getInstance();
         Object curLvl = mc != null ? mc.level : null;
-        String curPack = OculusCompat.isShaderPackInUse() ? OculusCompat.getCurrentShaderPackName() : "";
-        if (curLvl != lastBeginLevel || !curPack.equals(lastBeginPackName)) {
+        boolean shaderNow = OculusCompat.isShaderPackInUse();
+        String curPack = shaderNow ? OculusCompat.getCurrentShaderPackName() : "";
+        Object curPackToken = shaderNow ? OculusCompat.getCurrentPackToken() : null;
+        if (curLvl != lastBeginLevel || curPackToken != lastBeginPackToken || !curPack.equals(lastBeginPackName)) {
             lastBeginLevel = curLvl;
             lastBeginPackName = curPack;
+            lastBeginPackToken = curPackToken;
+            gpuDetectedSubRect = false;
+            gpuDetectedSubRectCutoff = 0;
+            subRectDetectStreak = 0;
+            loggedShaderDistortionYield = false;
+            activeShaderYieldReason = null;
             invalidateDepthCache();
+        }
+
+        String optionYield = shaderNow ? OculusCompat.getDepthDistortionReason() : null;
+        if (optionYield != null || gpuDetectedSubRect) {
+            String reason = optionYield != null
+                    ? optionYield
+                    : String.format(java.util.Locale.ROOT, "Scaled Depth ~%d%% (TAAU)",
+                    Math.max(10, Math.round((gpuDetectedSubRectCutoff + 1) * 100.0f / HiZGlBackend.HIZ_SIZE)));
+            activeShaderYieldReason = reason;
+            if (!loggedShaderDistortionYield) {
+                loggedShaderDistortionYield = true;
+                RenderPulsePlatform.LOGGER.info(
+                        "Detected depth/projection-modifying shader feature ({}) in pack '{}'; automatically yielding Hi-Z occlusion to prevent flickering/missing chests and distant terrain.",
+                        reason, curPack
+                );
+            }
+            if (hasHarvestedResults || !berStreakFront.isEmpty() || !entStreakFront.isEmpty() || !chunkStreakFront.isEmpty()) {
+                clearVisibilityState();
+            }
+            allowOcclusionThisFrame = false;
+            allowNearChunkOcclusionThisFrame = false;
+            allowChunkOcclusionThisFrame = false;
+            return;
+        }
+        activeShaderYieldReason = null;
+
+        if (cam == null || viewMat == null || projMat == null || !isActive() || !GL_BACKEND.ensureResources()) {
+            allowOcclusionThisFrame = false;
+            allowNearChunkOcclusionThisFrame = false;
+            allowChunkOcclusionThisFrame = false;
+            return;
         }
 
         Vec3 camPos = cam.position();
@@ -242,8 +291,15 @@ public final class HiZOcclusionCuller {
             }
         }
 
-        boolean shaderNow = OculusCompat.isShaderPackInUse();
+        if (gpuDetectedSubRect) {
+            allowOcclusionThisFrame = false;
+            allowNearChunkOcclusionThisFrame = false;
+            allowChunkOcclusionThisFrame = false;
+            return;
+        }
+
         boolean ptShader = shaderNow && OculusCompat.isPathTracingOrVoxelGiShader();
+        frameShaderActive = shaderNow;
         framePathTracingShader = ptShader;
         if (hasHarvestedResults) {
             double dx = frameCamX - lastHarvestedCamX;
@@ -253,14 +309,18 @@ public final class HiZOcclusionCuller {
             float dot = frameLookX * lastHarvestedLookX
                     + frameLookY * lastHarvestedLookY
                     + frameLookZ * lastHarvestedLookZ;
-            float chunkDotLimit = ptShader ? 0.9965f : (shaderNow ? 0.985f : 0.965f);
-            float nearChunkDotLimit = ptShader ? 0.9985f : (shaderNow ? 0.993f : 0.988f);
-            double chunkMoveLimit = ptShader ? 0.64 : (shaderNow ? 1.0 : 1.44);
-            allowOcclusionThisFrame = (movedSq <= 2.25) && (dot >= (ptShader ? 0.985f : 0.94f));
+            float objDotLimit = ptShader ? 0.997f : (shaderNow ? 0.994f : 0.985f);
+            double objMoveLimit = ptShader ? 0.16 : (shaderNow ? 0.25 : 0.49);
+            float chunkDotLimit = ptShader ? 0.997f : (shaderNow ? 0.993f : 0.975f);
+            float nearChunkDotLimit = ptShader ? 0.9985f : (shaderNow ? 0.995f : 0.990f);
+            double chunkMoveLimit = ptShader ? 0.49 : (shaderNow ? 0.64 : 1.0);
+            allowOcclusionThisFrame = (movedSq <= objMoveLimit) && (dot >= objDotLimit);
             allowNearChunkOcclusionThisFrame = (movedSq <= 0.25) && (dot >= nearChunkDotLimit);
             allowChunkOcclusionThisFrame = (movedSq <= chunkMoveLimit) && (dot >= chunkDotLimit);
             float moveDist = (float) Math.sqrt(Math.min(movedSq, 4.0));
             float rotMargin = (dot < 0.998f) ? Math.min(1.0f, (1.0f - Math.max(0.0f, dot)) * 20.0f) : 0.0f;
+            float objBaseInflate = shaderNow ? 0.14f : AABB_INFLATE;
+            frameObjInflate = Math.min(0.35f, objBaseInflate + moveDist * 0.25f + rotMargin * 0.15f);
             float baseInflate = ptShader ? 0.85f : (shaderNow ? 0.65f : CHUNK_AABB_INFLATE);
             float maxInflate = ptShader ? 1.75f : 1.25f;
             frameChunkInflate = Math.min(maxInflate, baseInflate + moveDist * 0.8f + rotMargin * 0.5f);
@@ -268,6 +328,7 @@ public final class HiZOcclusionCuller {
             allowOcclusionThisFrame = false;
             allowNearChunkOcclusionThisFrame = false;
             allowChunkOcclusionThisFrame = false;
+            frameObjInflate = shaderNow ? 0.14f : AABB_INFLATE;
             frameChunkInflate = ptShader ? 0.85f : CHUNK_AABB_INFLATE;
         }
 
@@ -289,32 +350,59 @@ public final class HiZOcclusionCuller {
         int count = SLOT_COUNTS[slot];
         IntBuffer visMapped = GL_BACKEND.visMappedInts;
         if (count <= 0 || visMapped == null) return;
-        BER_VIS.clear();
-        ENT_VIS.clear();
+        int base = slot * SLOT_VIS_STRIDE;
+        int subRectCutoff = visMapped.get(base + MAX_OBJECTS);
+        if (subRectCutoff > 0 && OculusCompat.isShaderPackInUse()) {
+            berStreakFront.clear();
+            berStreakBack.clear();
+            entStreakFront.clear();
+            entStreakBack.clear();
+            chunkStreakFront.clear();
+            chunkStreakBack.clear();
+            hasHarvestedResults = false;
+            subRectDetectStreak++;
+            if (subRectDetectStreak >= 3) {
+                gpuDetectedSubRect = true;
+                gpuDetectedSubRectCutoff = subRectCutoff;
+            }
+            return;
+        }
+        subRectDetectStreak = 0;
+
+        berStreakBack.clear();
+        entStreakBack.clear();
         chunkStreakBack.clear();
-        int base = slot * MAX_OBJECTS;
         long[] keys = SLOT_KEYS[slot];
         byte[] kinds = SLOT_KINDS[slot];
         int zeros = 0;
         for (int i = 0; i < count; i++) {
-            byte v = (visMapped.get(base + i) != 0) ? (byte) 1 : (byte) 0;
-            if (v == 0) zeros++;
+            if (visMapped.get(base + i) != 0) {
+                continue;
+            }
+            zeros++;
             byte kind = kinds[i];
             if (kind == 0) {
-                BER_VIS.put(keys[i], v);
+                long k = keys[i];
+                berStreakBack.put(k, (byte) Math.min(4, berStreakFront.get(k) + 1));
             } else if (kind == 1) {
-                ENT_VIS.put((int) keys[i], v);
-            } else if (v == 0) {
+                int k = (int) keys[i];
+                entStreakBack.put(k, (byte) Math.min(4, entStreakFront.get(k) + 1));
+            } else {
                 long secKey = keys[i];
-                byte prev = chunkStreakFront.get(secKey);
-                chunkStreakBack.put(secKey, (byte) Math.min(4, prev + 1));
+                chunkStreakBack.put(secKey, (byte) Math.min(4, chunkStreakFront.get(secKey) + 1));
             }
         }
         lastHarvestedCount = count;
         lastHarvestedZeroCount = zeros;
-        Long2ByteOpenHashMap tmp = chunkStreakFront;
+        Long2ByteOpenHashMap tmpBer = berStreakFront;
+        berStreakFront = berStreakBack;
+        berStreakBack = tmpBer;
+        Int2ByteOpenHashMap tmpEnt = entStreakFront;
+        entStreakFront = entStreakBack;
+        entStreakBack = tmpEnt;
+        Long2ByteOpenHashMap tmpChk = chunkStreakFront;
         chunkStreakFront = chunkStreakBack;
-        chunkStreakBack = tmp;
+        chunkStreakBack = tmpChk;
         lastHarvestedCamX = SLOT_CAM_X[slot];
         lastHarvestedCamY = SLOT_CAM_Y[slot];
         lastHarvestedCamZ = SLOT_CAM_Z[slot];
@@ -325,14 +413,29 @@ public final class HiZOcclusionCuller {
     }
 
     private static void clearVisibilityState() {
-        BER_VIS.clear();
-        ENT_VIS.clear();
+        berStreakFront.clear();
+        berStreakBack.clear();
+        entStreakFront.clear();
+        entStreakBack.clear();
         chunkStreakFront.clear();
         chunkStreakBack.clear();
         for (int i = 0; i < SLOTS; i++) {
             SLOT_COUNTS[i] = 0;
         }
         hasHarvestedResults = false;
+    }
+
+    public static void invalidateChunkSection(int chunkX, int chunkY, int chunkZ) {
+        if (chunkStreakFront.isEmpty() && chunkStreakBack.isEmpty()) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || !mc.isSameThread()) {
+            return;
+        }
+        long key = SectionPos.asLong(chunkX, chunkY, chunkZ);
+        chunkStreakFront.remove(key);
+        chunkStreakBack.remove(key);
     }
 
     public static boolean testAndSubmitBer(long posLong, AABB worldAabb) {
@@ -358,7 +461,7 @@ public final class HiZOcclusionCuller {
             return false;
         }
         boolean allowed = (cheb >= 3) ? allowChunkOcclusionThisFrame : allowNearChunkOcclusionThisFrame;
-        int reqStreak = (framePathTracingShader || cheb < 4) ? 2 : 1;
+        int reqStreak = (frameShaderActive || framePathTracingShader || cheb < 4) ? 2 : 1;
         long secKey = SectionPos.asLong(chunkX, chunkY, chunkZ);
         if (SUBMITTED_CHUNKS.add(secKey)) {
             frameChunkTested++;
@@ -399,12 +502,13 @@ public final class HiZOcclusionCuller {
                 || Math.abs(worldAabb.minZ) >= ModCompatRules.SHIPYARD_BLOCK_THRESHOLD) {
             return false;
         }
-        float minX = (float) (worldAabb.minX - frameCamX) - AABB_INFLATE;
-        float minY = (float) (worldAabb.minY - frameCamY) - AABB_INFLATE;
-        float minZ = (float) (worldAabb.minZ - frameCamZ) - AABB_INFLATE;
-        float maxX = (float) (worldAabb.maxX - frameCamX) + AABB_INFLATE;
-        float maxY = (float) (worldAabb.maxY - frameCamY) + AABB_INFLATE;
-        float maxZ = (float) (worldAabb.maxZ - frameCamZ) + AABB_INFLATE;
+        float inflate = frameObjInflate;
+        float minX = (float) (worldAabb.minX - frameCamX) - inflate;
+        float minY = (float) (worldAabb.minY - frameCamY) - inflate;
+        float minZ = (float) (worldAabb.minZ - frameCamZ) - inflate;
+        float maxX = (float) (worldAabb.maxX - frameCamX) + inflate;
+        float maxY = (float) (worldAabb.maxY - frameCamY) + inflate;
+        float maxZ = (float) (worldAabb.maxZ - frameCamZ) + inflate;
 
         if (curCount < MAX_OBJECTS) {
             int idx = curCount++;
@@ -428,11 +532,12 @@ public final class HiZOcclusionCuller {
         float cx = (minX + maxX) * 0.5f;
         float cy = (minY + maxY) * 0.5f;
         float cz = (minZ + maxZ) * 0.5f;
-        if (cx * cx + cy * cy + cz * cz <= 4.0f) {
+        float nearSafeDistSq = (kind == 0) ? 16.0f : 9.0f;
+        if (cx * cx + cy * cy + cz * cz <= nearSafeDistSq) {
             return false;
         }
-        byte vis = (kind == 0) ? BER_VIS.get(key) : ENT_VIS.get((int) key);
-        if (vis == 0) {
+        byte streak = (kind == 0) ? berStreakFront.get(key) : entStreakFront.get((int) key);
+        if (streak >= 2) {
             frameCulled++;
             return true;
         }
@@ -481,7 +586,7 @@ public final class HiZOcclusionCuller {
                     cachedDepthTexId, cachedDepthW, cachedDepthH, cachedDepthFbo);
         }
 
-        long fence = GL_BACKEND.dispatchOcclusionTest(FRAME_VIEW_PROJ, writeSlot, curCount);
+        long fence = GL_BACKEND.dispatchOcclusionTest(FRAME_VIEW_PROJ, writeSlot, curCount, shaderNow && !gpuDetectedSubRect);
         if (fence != 0L) {
             SLOT_COUNTS[writeSlot] = curCount;
             SLOT_CAM_X[writeSlot] = frameCamX;
@@ -540,5 +645,11 @@ public final class HiZOcclusionCuller {
         cachedLevelRef = null;
         lastBeginLevel = null;
         lastBeginPackName = "";
+        lastBeginPackToken = null;
+        gpuDetectedSubRect = false;
+        gpuDetectedSubRectCutoff = 0;
+        subRectDetectStreak = 0;
+        loggedShaderDistortionYield = false;
+        activeShaderYieldReason = null;
     }
 }

@@ -82,9 +82,57 @@ public final class HiZShaders {
             uniform int uOutBase;
             uniform int uHizSize;
             uniform int uMaxMip;
+            uniform int uCheckSubRect;
+            uniform int uMetaOutIdx;
 
             void main() {
                 int id = int(gl_GlobalInvocationID.x);
+                if (id == 0 && uMetaOutIdx >= 0) {
+                    uint detected = 0u;
+                    if (uCheckSubRect != 0) {
+                        int globalMaxX = -1;
+                        int rowMax[16];
+                        for (int r = 0; r < 16; r++) {
+                            int gy = 12 + r * 18;
+                            int rx = -1;
+                            for (int x = uHizSize - 1; x >= 64; x -= 2) {
+                                float d = texelFetch(uHizTex, ivec2(x, gy), 0).r;
+                                if (d < 0.99999) {
+                                    rx = x;
+                                    break;
+                                }
+                            }
+                            rowMax[r] = rx;
+                            if (rx > globalMaxX) {
+                                globalMaxX = rx;
+                            }
+                        }
+                        if (globalMaxX >= 64 && globalMaxX <= uHizSize - 10) {
+                            int alignedRows = 0;
+                            for (int r = 0; r < 16; r++) {
+                                if (rowMax[r] >= 0 && (globalMaxX - rowMax[r]) <= 4) {
+                                    alignedRows++;
+                                }
+                            }
+                            if (alignedRows >= 6) {
+                                bool topClear = true;
+                                int topY = min(uHizSize - 2, globalMaxX + 6);
+                                for (int c = 0; c < 16; c++) {
+                                    int gx = 16 + c * 30;
+                                    if (texelFetch(uHizTex, ivec2(gx, topY), 0).r < 0.99999
+                                            || texelFetch(uHizTex, ivec2(gx, uHizSize - 2), 0).r < 0.99999) {
+                                        topClear = false;
+                                        break;
+                                    }
+                                }
+                                if (topClear) {
+                                    detected = uint(globalMaxX);
+                                }
+                            }
+                        }
+                    }
+                    vis[uMetaOutIdx] = detected;
+                }
                 if (id >= uCount) return;
 
                 int idx = (uInBase + id) * 2;
@@ -129,8 +177,10 @@ public final class HiZShaders {
                     return;
                 }
 
-                minUv = clamp(minUv, vec2(0.0), vec2(1.0));
-                maxUv = clamp(maxUv, vec2(0.0), vec2(1.0));
+                // 1 Hi-Z texel margin absorbs sub-pixel TAA jitter and mip boundary rounding
+                vec2 hizPad = vec2(1.0 / float(uHizSize));
+                minUv = clamp(minUv - hizPad, vec2(0.0), vec2(1.0));
+                maxUv = clamp(maxUv + hizPad, vec2(0.0), vec2(1.0));
 
                 vec2 rectSize = (maxUv - minUv) * float(uHizSize);
                 float maxDim = max(rectSize.x, rectSize.y);

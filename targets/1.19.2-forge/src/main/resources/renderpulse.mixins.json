@@ -21,6 +21,7 @@
     "GameRendererUpscaleMixin",
     "GameRendererUpscaleTailMixin",
     "GlStateManagerBlendMixin",
+    "GuiCrosshairMixin",
     "GuiHudAccessor",
     "LevelRendererChunkMixin",
     "LevelRendererLightMixin",

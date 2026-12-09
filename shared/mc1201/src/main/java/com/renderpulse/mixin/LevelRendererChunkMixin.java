@@ -8,6 +8,7 @@ import com.renderpulse.client.RenderPassContext;
 import com.renderpulse.client.RenderPulseProfiler;
 import com.renderpulse.client.bercache.BerMeshCacheManager;
 import com.renderpulse.client.hiz.HiZOcclusionCuller;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -48,6 +49,9 @@ public abstract class LevelRendererChunkMixin {
     private final Long2LongOpenHashMap renderpulse$lastSectionDirtyMs = new Long2LongOpenHashMap();
 
     @Unique
+    private final Long2IntOpenHashMap renderpulse$sectionBurstCount = new Long2IntOpenHashMap();
+
+    @Unique
     private final LongOpenHashSet renderpulse$deferredSections = new LongOpenHashSet();
 
     @Unique
@@ -77,13 +81,14 @@ public abstract class LevelRendererChunkMixin {
         HiZOcclusionCuller.beginFrame(camera, poseStack.last().pose(), projectionMatrix);
 
         if (!renderpulse$deferredSections.isEmpty()) {
-            if (!FrameBudgetTracker.isCachedMasterEnabled()) {
+            if (!FrameBudgetTracker.isCachedMasterEnabled() || !FrameBudgetTracker.isCachedCoalesceEnabled()) {
                 renderpulse$flushingDeferred = true;
                 try {
                     LongIterator it = renderpulse$deferredSections.iterator();
                     while (it.hasNext()) {
                         long key = it.nextLong();
                         it.remove();
+                        renderpulse$sectionBurstCount.remove(key);
                         this.setSectionDirty(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key), false);
                     }
                 } finally {
@@ -93,8 +98,9 @@ public abstract class LevelRendererChunkMixin {
                 long nowMs = FrameBudgetTracker.getFrameNowMs();
                 long windowMs = FrameBudgetTracker.getCachedCoalesceWindowMs();
                 boolean tickFrame = FrameBudgetTracker.hadClientTickThisFrame();
-                long thresholdMs = tickFrame ? Math.max(windowMs * 3L, 250L) : windowMs;
-                int budget = tickFrame ? 2 : 4;
+                long thresholdMs = tickFrame ? Math.min(Math.max(windowMs * 2L, 120L), 200L) : windowMs;
+                int qSize = renderpulse$deferredSections.size();
+                int budget = (qSize > 16) ? Math.max(4, qSize / 3) : (tickFrame ? 2 : 4);
                 renderpulse$flushingDeferred = true;
                 try {
                     LongIterator it = renderpulse$deferredSections.iterator();
@@ -103,6 +109,7 @@ public abstract class LevelRendererChunkMixin {
                         long lastMs = renderpulse$lastSectionDirtyMs.get(key);
                         if (nowMs - lastMs >= thresholdMs) {
                             it.remove();
+                            renderpulse$sectionBurstCount.remove(key);
                             renderpulse$lastSectionDirtyMs.put(key, nowMs);
                             this.setSectionDirty(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key), false);
                             budget--;
@@ -137,7 +144,7 @@ public abstract class LevelRendererChunkMixin {
             BlockGetter level, BlockPos pos, BlockState oldState, BlockState newState, int flags, CallbackInfo ci
     ) {
         if (pos != null) {
-            BerMeshCacheManager.invalidatePos(pos);
+            BerMeshCacheManager.invalidatePosAndNeighbors(pos);
         }
     }
 
@@ -145,25 +152,52 @@ public abstract class LevelRendererChunkMixin {
     private void renderpulse$onAllChanged(CallbackInfo ci) {
         renderpulse$deferredSections.clear();
         renderpulse$lastSectionDirtyMs.clear();
+        renderpulse$sectionBurstCount.clear();
     }
 
     @Inject(method = "setLevel", at = @At("HEAD"))
     private void renderpulse$onSetLevel(ClientLevel level, CallbackInfo ci) {
         renderpulse$deferredSections.clear();
         renderpulse$lastSectionDirtyMs.clear();
+        renderpulse$sectionBurstCount.clear();
+    }
+
+    @Unique
+    private static boolean renderpulse$isNearPlayer(Minecraft mc, int x, int y, int z) {
+        if (mc.player == null) {
+            return true;
+        }
+        BlockPos bp = mc.player.blockPosition();
+        int px = bp.getX() >> 4;
+        int py = bp.getY() >> 4;
+        int pz = bp.getZ() >> 4;
+        return Math.max(Math.abs(x - px), Math.max(Math.abs(y - py), Math.abs(z - pz))) <= 3;
     }
 
     @Inject(method = "setSectionDirty(IIIZ)V", at = @At("HEAD"), cancellable = true)
     private void renderpulse$onSetSectionDirty(int x, int y, int z, boolean important, CallbackInfo ci) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || !mc.isSameThread()) {
+            return;
+        }
+        HiZOcclusionCuller.invalidateChunkSection(x, y, z);
+        long key = SectionPos.asLong(x, y, z);
         if (important || renderpulse$flushingDeferred || FrameBudgetTracker.isEmbeddiumPresent()) {
+            if (!renderpulse$deferredSections.isEmpty()) {
+                renderpulse$deferredSections.remove(key);
+            }
             return;
         }
         if (!FrameBudgetTracker.isCachedMasterEnabled()
                 || !FrameBudgetTracker.isCachedCoalesceEnabled()) {
             return;
         }
-        if (com.renderpulse.client.ModCompatRules.isShipyardChunkCoords(x, z)
-                || com.renderpulse.client.SableCompat.isInPlotGrid(Minecraft.getInstance().level, x, z)) {
+        if (renderpulse$isNearPlayer(mc, x, y, z)
+                || com.renderpulse.client.ModCompatRules.isShipyardChunkCoords(x, z)
+                || com.renderpulse.client.SableCompat.isInPlotGrid(mc.level, x, z)) {
+            if (!renderpulse$deferredSections.isEmpty()) {
+                renderpulse$deferredSections.remove(key);
+            }
             return;
         }
 
@@ -172,19 +206,28 @@ public abstract class LevelRendererChunkMixin {
             return;
         }
 
-        long key = SectionPos.asLong(x, y, z);
         long nowMs = FrameBudgetTracker.getFrameNowMs();
         long lastMs = renderpulse$lastSectionDirtyMs.get(key);
-        if (lastMs != 0L && (nowMs - lastMs) < windowMs) {
-            renderpulse$deferredSections.add(key);
-            RenderPulseProfiler.recordChunkCoalesced();
-            ci.cancel();
-            return;
+        if (lastMs != 0L && (nowMs - lastMs) < 250L) {
+            int hits = renderpulse$sectionBurstCount.get(key) + 1;
+            renderpulse$sectionBurstCount.put(key, hits);
+            if (hits >= 4 && (nowMs - lastMs) < windowMs) {
+                renderpulse$deferredSections.add(key);
+                RenderPulseProfiler.recordChunkCoalesced();
+                ci.cancel();
+                return;
+            }
+        } else {
+            renderpulse$sectionBurstCount.put(key, 1);
         }
 
+        if (!renderpulse$deferredSections.isEmpty()) {
+            renderpulse$deferredSections.remove(key);
+        }
         renderpulse$lastSectionDirtyMs.put(key, nowMs);
         if (renderpulse$lastSectionDirtyMs.size() > 4096) {
             renderpulse$lastSectionDirtyMs.clear();
+            renderpulse$sectionBurstCount.clear();
         }
     }
 }
