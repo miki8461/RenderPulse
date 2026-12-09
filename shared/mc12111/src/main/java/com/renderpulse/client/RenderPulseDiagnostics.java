@@ -99,10 +99,14 @@ public final class RenderPulseDiagnostics {
         send(source, String.format(Locale.ROOT,
                 "§e[BER & 实体] §7BER: §f%d§7/§a-%d §7(§e%.2fms§7) | 实体: §f%d§7/§a-%d §7(§e%.2fms§7, 密集去重 §b%d§7)",
                 berDrawn, berCulled, berMs, entDrawn, entCulled, entMs, entDenseThinned));
+        String extPartMod = RenderPulsePlatform.getExternalParticleRendererMod();
+        String partDiag = extPartMod != null
+                ? ("§eYIELD(" + extPartMod + ")")
+                : String.format(Locale.ROOT, "§b%d§7/§a%d draws §7(限流 %d/s)",
+                        GpuParticleRenderer.getLastParticlesCount(), GpuParticleRenderer.getLastDrawCount(), particlesThinned);
         send(source, String.format(Locale.ROOT,
-                "§e[GPU粒子 & 区块] §7GPU粒子: §b%d§7/§a%d draws §7(限流 %d/s) | 区块防抖/节流: §a%d/%d /s",
-                GpuParticleRenderer.getLastParticlesCount(), GpuParticleRenderer.getLastDrawCount(),
-                particlesThinned, chunksCoalesced, chunksPaced));
+                "§e[GPU粒子 & 区块] §7GPU粒子: %s §7| 区块防抖/节流: §a%d/%d /s",
+                partDiag, chunksCoalesced, chunksPaced));
         send(source, (master && WorldUpscaler.isActive())
                 ? String.format(Locale.ROOT,
                         "§e[3D FSR1 超分] §a%s (%d%%) §7| 3D内部: §b%dx%d §7-> 原生UI: §a%dx%d §7| 锐化: §f%d%%",

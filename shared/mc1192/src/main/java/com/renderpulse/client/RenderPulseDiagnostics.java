@@ -146,9 +146,13 @@ public final class RenderPulseDiagnostics {
                     ShadowBerCacheBridge.getLastShadowSectionsDrawn(),
                     ShadowBerCacheBridge.getLastShadowRenderedEntities()));
         }
+        String extPartMod = RenderPulsePlatform.getExternalParticleRendererMod();
+        String partDiag = extPartMod != null
+                ? ("§eYIELD(" + extPartMod + ")")
+                : String.format(Locale.ROOT, "§b%d/%d §7(限流 %d/s)", partCount, partDraws, particlesThinned);
         send(source, String.format(Locale.ROOT,
-                "§7  HUD跳过: §a%d%% §7| GPU粒子: §b%d/%d §7(限流 %d/s) | 区块防抖/流式: §a%d/%d /s",
-                hudSkip, partCount, partDraws, particlesThinned, chunksCoalesced, chunksPaced));
+                "§7  HUD跳过: §a%d%% §7| GPU粒子: %s §7| 区块防抖/流式: §a%d/%d /s",
+                hudSkip, partDiag, chunksCoalesced, chunksPaced));
         send(source, (master && WorldUpscaler.isActive())
                 ? String.format(Locale.ROOT,
                         "§e[3D FSR1 超分] §a%s (%d%%) §7| 3D内部: §b%dx%d §7-> 原生UI: §a%dx%d §7| 锐化: §f%d%%",

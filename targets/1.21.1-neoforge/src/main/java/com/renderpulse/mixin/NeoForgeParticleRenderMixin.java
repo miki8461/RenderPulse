@@ -22,7 +22,8 @@ public abstract class NeoForgeParticleRenderMixin {
     @Inject(
             method = "render(Lnet/minecraft/client/renderer/LightTexture;Lnet/minecraft/client/Camera;FLnet/minecraft/client/renderer/culling/Frustum;Ljava/util/function/Predicate;)V",
             at = @At("HEAD"),
-            remap = false
+            remap = false,
+            require = 0
     )
     private void renderpulse$onRenderParticlesNeoHead(
             LightTexture lightTexture,
@@ -38,7 +39,8 @@ public abstract class NeoForgeParticleRenderMixin {
     @Inject(
             method = "render(Lnet/minecraft/client/renderer/LightTexture;Lnet/minecraft/client/Camera;FLnet/minecraft/client/renderer/culling/Frustum;Ljava/util/function/Predicate;)V",
             at = @At("RETURN"),
-            remap = false
+            remap = false,
+            require = 0
     )
     private void renderpulse$onRenderParticlesNeoReturn(
             LightTexture lightTexture,

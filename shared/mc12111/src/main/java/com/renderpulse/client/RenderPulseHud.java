@@ -146,8 +146,10 @@ public final class RenderPulseHud {
                 "§7Hi-Z 2.0: %s §7| Pacer: §a%d/s", hizTag, paced));
 
         String ringTag = GpuParticleRenderer.isPersistentActive() ? "§aGL4.4 RingBuf" : "§eSTREAM_DRAW";
-        String partTag = shader ? "§8Bypass"
-                : String.format(Locale.ROOT, "§b%d§7/§a%d", GpuParticleRenderer.getLastParticlesCount(), GpuParticleRenderer.getLastDrawCount());
+        String extPartMod = com.renderpulse.platform.RenderPulsePlatform.getExternalParticleRendererMod();
+        String partTag = extPartMod != null ? ("§eYield(" + extPartMod + ")")
+                : (shader ? "§8Bypass"
+                : String.format(Locale.ROOT, "§b%d§7/§a%d", GpuParticleRenderer.getLastParticlesCount(), GpuParticleRenderer.getLastDrawCount()));
         lines.add(String.format(Locale.ROOT, "§7GPU Part: %s §7(%s) | Thinned: §a-%d/s", partTag, ringTag, particles));
 
         String fsrTag = (active && WorldUpscaler.isActive())

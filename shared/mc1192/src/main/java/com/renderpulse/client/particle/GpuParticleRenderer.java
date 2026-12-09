@@ -232,7 +232,7 @@ public final class GpuParticleRenderer {
     }
 
     public static boolean isCapturing() {
-        return capturing;
+        return capturing && RenderSystem.isOnRenderThread();
     }
 
     public static void onFrameStart() {
@@ -245,6 +245,7 @@ public final class GpuParticleRenderer {
     }
 
     public static void beginParticlePass() {
+        if (!RenderSystem.isOnRenderThread()) return;
         if (renderDepth++ > 0) return;
         OPAQUE_BATCH.clear();
         LIT_BATCH.clear();
@@ -259,7 +260,7 @@ public final class GpuParticleRenderer {
             float r, float g, float b, float a,
             float roll, int packedLight
     ) {
-        if (!capturing) return;
+        if (!capturing || !RenderSystem.isOnRenderThread()) return;
         float blockL = ((packedLight & 0xFFFF) >> 4) / 15.0f;
         float skyL = (((packedLight >> 16) & 0xFFFF) >> 4) / 15.0f;
         if (type == ParticleRenderType.PARTICLE_SHEET_OPAQUE) {
@@ -272,6 +273,7 @@ public final class GpuParticleRenderer {
     }
 
     public static void flushParticlePass(PoseStack poseStack, Camera camera) {
+        if (!RenderSystem.isOnRenderThread()) return;
         if (--renderDepth > 0) return;
         renderDepth = 0;
         if (!capturing) return;

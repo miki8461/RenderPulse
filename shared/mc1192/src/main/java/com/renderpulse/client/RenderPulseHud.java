@@ -167,8 +167,10 @@ public final class RenderPulseHud {
         boolean persistent = InstancedBerRenderer.isPersistentBufferActive() || GpuParticleRenderer.isPersistentActive();
         String ringTag = persistent ? "§aGL4.4 RingBuf" : "§eSTREAM_DRAW";
         int hudSkip = RenderPulseConfigData.enableGpuHudCache && active ? GpuHudCache.getSkipPercent() : 0;
-        String partTag = shader ? "§8Bypass"
-                : String.format(Locale.ROOT, "§b%d§7/§a%d", GpuParticleRenderer.getLastParticlesCount(), GpuParticleRenderer.getLastDrawCount());
+        String extPartMod = com.renderpulse.platform.RenderPulsePlatform.getExternalParticleRendererMod();
+        String partTag = extPartMod != null ? ("§eYield(" + extPartMod + ")")
+                : (shader ? "§8Bypass"
+                : String.format(Locale.ROOT, "§b%d§7/§a%d", GpuParticleRenderer.getLastParticlesCount(), GpuParticleRenderer.getLastDrawCount()));
         lines.add(String.format(Locale.ROOT,
                 "§7AZDO: %s §7| HUD: §a%d%% skip §7| Part: %s", ringTag, hudSkip, partTag));
 

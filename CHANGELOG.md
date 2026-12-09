@@ -1,5 +1,20 @@
 # Changelog
 
+## [3.1.4] - 2026-12-09
+
+### RuOK (`ruokmod`) Particle Compatibility & Particle Mixin Hardening (All 8 Targets)
+- **Fixed Particle Call Conflict with RuOK (`ruokmod`) on `1.21.1 NeoForge` (and All 8 Targets)**:
+  - Bytecode inspection of merged `ParticleEngine.class` alongside **RuOK 1.7.2fix / 1.7.4** revealed three direct particle pipeline collisions:
+    1. RuOK's `ParticleManagerMixin` cancels `ParticleEngine.tick()` at `HEAD` when async particle mode (`ParticlePerformance = true`) is enabled, bypassing RenderPulse's `renderpulse$onTickHead` and permanently jamming `renderpulse$cellCounts` so subsequent particles are blocked.
+    2. Both mods simultaneously inject `@Inject(method = "add(Particle)V", at = @At("HEAD"), cancellable = true)` (with RuOK also wrapping/redirecting `createParticle`'s `add` call).
+    3. RuOK's background `ForkJoinPool` particle ticking (`ParticleAsyncManager` / `ParticleTaskManager`) and `BlockDustParticleMixin` (`FastLightCache`) run concurrently with RenderPulse's `SingleQuadParticleMixin` / `GpuParticleRenderer`.
+  - Added automatic RuOK detection (`ruokmod` / `ruok` in `RenderPulsePlatform.getExternalParticleRendererMod()` and `team/teampotato/ruok/RuOKMod.class`, `ruok.mixins.json`, `RuOK.mixins.json`, `RuOK.common.mixins.json` in `RenderPulseMixinPlugin` across all 4 MC trees `mc1192`, `mc1201`, `mc1211`, `mc12111`): when RuOK is installed, RenderPulse skips all 5 particle mixins (`ParticleEngineMixin`, `NeoForgeParticleRenderMixin`, `ForgeParticleRenderMixin`, `SingleQuadParticleMixin`, `ParticleAccessor`) at Mixin load time — zero bytecode touches on `ParticleEngine` / `Particle` / `SingleQuadParticle` — while keeping BER VBO Cache, Shadow Pass Reuse, Hi-Z 2.0, HUD Cache, FSR 1.0, Entity, and Chunk pipelines 100% active.
+  - Updated `RenderPulseHud` and `/renderpulse diag` across all 8 targets to explicitly display `YIELD(ruokmod)` / `YIELD(flerovium)` when yielding particles to an external particle optimizer.
+- **Universal Particle Mixin Resilience (All 8 Targets)**:
+  - Hardened `ParticleEngineMixin` across `mc1192`, `mc1201`, `mc1211`, and `mc12111` with a tick-boundary fallback reset (`level.getGameTime()` + 50ms / 8192-entry cap) inside `renderpulse$onAddParticle`, preventing permanent cell-counter lockout even if any unknown third-party mod cancels `ParticleEngine.tick()` at `HEAD`.
+  - Added `require = 0` to `NeoForgeParticleRenderMixin` (`1.21.1-neoforge`) and all 4 `ForgeParticleRenderMixin` targets (`1.19.2-forge`, `1.20.1-forge`, `1.20.1-neoforge`, `1.21.1-forge`).
+  - Added render-thread guards to `GpuParticleRenderer` across all 4 MC trees so off-thread particle ticks can never touch particle batch arrays or OpenGL state.
+
 ## [3.1.3] - 2026-12-08
 
 ### Shader Hi-Z Compatibility, Fabric Multi-Block BER Bounds & Connected-Pipe Cache Refresh (All 8 Targets)

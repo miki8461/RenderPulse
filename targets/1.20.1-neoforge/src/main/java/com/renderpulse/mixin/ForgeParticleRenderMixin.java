@@ -21,7 +21,8 @@ public abstract class ForgeParticleRenderMixin {
     @Inject(
             method = "render(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource$BufferSource;Lnet/minecraft/client/renderer/LightTexture;Lnet/minecraft/client/Camera;FLnet/minecraft/client/renderer/culling/Frustum;)V",
             at = @At("HEAD"),
-            remap = false
+            remap = false,
+            require = 0
     )
     private void renderpulse$onRenderParticlesForgeHead(
             PoseStack poseStack,
@@ -38,7 +39,8 @@ public abstract class ForgeParticleRenderMixin {
     @Inject(
             method = "render(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource$BufferSource;Lnet/minecraft/client/renderer/LightTexture;Lnet/minecraft/client/Camera;FLnet/minecraft/client/renderer/culling/Frustum;)V",
             at = @At("RETURN"),
-            remap = false
+            remap = false,
+            require = 0
     )
     private void renderpulse$onRenderParticlesForgeReturn(
             PoseStack poseStack,

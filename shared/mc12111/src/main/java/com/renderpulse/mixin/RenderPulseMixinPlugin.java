@@ -16,6 +16,7 @@ public class RenderPulseMixinPlugin implements IMixinConfigPlugin {
     private boolean sodiumPresent;
     private boolean sodiumChunkRendererPresent;
     private boolean externalParticleRendererPresent;
+    private boolean externalParticleManagerPresent;
     private boolean vulkanModPresent;
 
     @Override
@@ -25,6 +26,11 @@ public class RenderPulseMixinPlugin implements IMixinConfigPlugin {
         sodiumChunkRendererPresent = cl.getResource("net/caffeinemc/mods/sodium/client/render/chunk/DefaultChunkRenderer.class") != null;
         externalParticleRendererPresent = cl.getResource("com/moepus/flerovium/MixinPlugin.class") != null
                 || cl.getResource("flerovium.mixins.json") != null;
+        externalParticleManagerPresent = cl.getResource("team/teampotato/ruok/RuOKMod.class") != null
+                || cl.getResource("team/teampotato/ruok/mixin/RuOKMixinPlugin.class") != null
+                || cl.getResource("ruok.mixins.json") != null
+                || cl.getResource("RuOK.mixins.json") != null
+                || cl.getResource("RuOK.common.mixins.json") != null;
         vulkanModPresent = cl.getResource("net/vulkanmod/VulkanMod.class") != null
                 || cl.getResource("vulkanmod.mixins.json") != null;
     }
@@ -37,6 +43,13 @@ public class RenderPulseMixinPlugin implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         if (vulkanModPresent && isGlDependentMixin(mixinClassName)) {
+            return false;
+        }
+        if (externalParticleManagerPresent && (
+                mixinClassName.endsWith("ParticleEngineMixin")
+                        || mixinClassName.endsWith("SingleQuadParticleMixin")
+                        || mixinClassName.endsWith("ParticleAccessor")
+        )) {
             return false;
         }
         if (externalParticleRendererPresent && (

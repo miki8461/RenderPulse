@@ -12,7 +12,7 @@ import java.util.function.Predicate;
 public final class RenderPulsePlatform {
 
     public static final String MOD_ID = "renderpulse";
-    public static final String VERSION = "3.1.3";
+    public static final String VERSION = "3.1.4";
     public static final Logger LOGGER = LogUtils.getLogger();
 
     private static String loaderName = "unknown";
@@ -160,14 +160,18 @@ public final class RenderPulsePlatform {
     }
 
     /**
-     * Detects external particle rendering optimizers (e.g. Flerovium) that rewrite
-     * SingleQuadParticle / ParticleEngine rendering so RenderPulse yields its GPU particle
-     * batcher cleanly while keeping BER VBO Cache, Shadow Reuse, Hi-Z, and FSR active.
+     * Detects external particle rendering/management optimizers (e.g. Flerovium, RuOK) that rewrite
+     * SingleQuadParticle rendering or ParticleEngine tick/add pipelines so RenderPulse yields its
+     * particle mixins cleanly while keeping BER VBO Cache, Shadow Reuse, Hi-Z, and FSR active.
      */
     public static String getExternalParticleRendererMod() {
         if (!externalParticleRendererChecked) {
             if (isModLoaded("flerovium")) {
                 externalParticleRendererMod = "flerovium";
+            } else if (isModLoaded("ruokmod")) {
+                externalParticleRendererMod = "ruokmod";
+            } else if (isModLoaded("ruok")) {
+                externalParticleRendererMod = "ruok";
             } else {
                 externalParticleRendererMod = null;
             }

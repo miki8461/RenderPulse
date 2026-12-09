@@ -19,6 +19,7 @@ public class RenderPulseMixinPlugin implements IMixinConfigPlugin {
     private boolean xaeroMinimapPresent;
     private boolean externalHudCachePresent;
     private boolean externalParticleRendererPresent;
+    private boolean externalParticleManagerPresent;
     private boolean vulkanModPresent;
 
     @Override
@@ -38,6 +39,11 @@ public class RenderPulseMixinPlugin implements IMixinConfigPlugin {
                 || cl.getResource("exordium.fabric.mixins.json") != null;
         externalParticleRendererPresent = cl.getResource("com/moepus/flerovium/MixinPlugin.class") != null
                 || cl.getResource("flerovium.mixins.json") != null;
+        externalParticleManagerPresent = cl.getResource("team/teampotato/ruok/RuOKMod.class") != null
+                || cl.getResource("team/teampotato/ruok/mixin/RuOKMixinPlugin.class") != null
+                || cl.getResource("ruok.mixins.json") != null
+                || cl.getResource("RuOK.mixins.json") != null
+                || cl.getResource("RuOK.common.mixins.json") != null;
         vulkanModPresent = cl.getResource("net/vulkanmod/VulkanMod.class") != null
                 || cl.getResource("vulkanmod.mixins.json") != null;
     }
@@ -59,6 +65,15 @@ public class RenderPulseMixinPlugin implements IMixinConfigPlugin {
                         || mixinClassName.endsWith("GuiCacheTailMixin")
                         || mixinClassName.endsWith("GlStateManagerBlendMixin")
                         || mixinClassName.endsWith("XaeroWaypointsPassthroughMixin")
+        )) {
+            return false;
+        }
+        if (externalParticleManagerPresent && (
+                mixinClassName.endsWith("ParticleEngineMixin")
+                        || mixinClassName.endsWith("SingleQuadParticleMixin")
+                        || mixinClassName.endsWith("ForgeParticleRenderMixin")
+                        || mixinClassName.endsWith("NeoForgeParticleRenderMixin")
+                        || mixinClassName.endsWith("ParticleAccessor")
         )) {
             return false;
         }

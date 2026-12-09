@@ -27,11 +27,20 @@ public abstract class ParticleEngineMixin {
     @Unique
     private final Long2IntOpenHashMap renderpulse$cellCounts = new Long2IntOpenHashMap();
 
+    @Unique
+    private long renderpulse$lastClearGameTime = Long.MIN_VALUE;
+
+    @Unique
+    private long renderpulse$lastClearNano = 0L;
+
     @Inject(method = "tick", at = @At("HEAD"))
     private void renderpulse$onTickHead(CallbackInfo ci) {
         if (!renderpulse$cellCounts.isEmpty()) {
             renderpulse$cellCounts.clear();
         }
+        Minecraft mc = Minecraft.getInstance();
+        renderpulse$lastClearGameTime = (mc != null && mc.level != null) ? mc.level.getGameTime() : Long.MIN_VALUE;
+        renderpulse$lastClearNano = System.nanoTime();
     }
 
     @Inject(
@@ -44,12 +53,25 @@ public abstract class ParticleEngineMixin {
                 || particle instanceof NoRenderParticle
                 || !(particle instanceof ParticleAccessor acc)
                 || !RenderPulseConfigData.masterEnabled
-                || !RenderPulseConfigData.enableParticleThinning) {
+                || !RenderPulseConfigData.enableParticleThinning
+                || com.renderpulse.platform.RenderPulsePlatform.getExternalParticleRendererMod() != null) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || !mc.isSameThread()) {
             return;
+        }
+        // Fallback tick-boundary reset in case another mod cancels ParticleEngine#tick() at HEAD before our hook runs.
+        long gameTime = (mc.level != null) ? mc.level.getGameTime() : Long.MIN_VALUE;
+        long nowNano = System.nanoTime();
+        if ((gameTime != Long.MIN_VALUE && gameTime != renderpulse$lastClearGameTime)
+                || (gameTime == Long.MIN_VALUE && (nowNano - renderpulse$lastClearNano) >= 50_000_000L)
+                || renderpulse$cellCounts.size() > 8192) {
+            if (!renderpulse$cellCounts.isEmpty()) {
+                renderpulse$cellCounts.clear();
+            }
+            renderpulse$lastClearGameTime = gameTime;
+            renderpulse$lastClearNano = nowNano;
         }
         double x = acc.renderpulse$getX();
         double y = acc.renderpulse$getY();

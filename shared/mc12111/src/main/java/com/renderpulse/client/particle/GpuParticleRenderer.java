@@ -184,7 +184,8 @@ public final class GpuParticleRenderer {
     }
 
     public static boolean isCapturing() {
-        return capturing && frameMatricesReady && isEnabled();
+        Minecraft mc = Minecraft.getInstance();
+        return capturing && frameMatricesReady && mc != null && mc.isSameThread() && isEnabled();
     }
 
     public static void onLevelRenderStart(Matrix4f viewMat, Matrix4f projMat) {
@@ -204,10 +205,13 @@ public final class GpuParticleRenderer {
     }
 
     public static void beginExtract() {
-        capturing = frameMatricesReady && isEnabled();
+        Minecraft mc = Minecraft.getInstance();
+        capturing = frameMatricesReady && mc != null && mc.isSameThread() && isEnabled();
     }
 
     public static void endExtract() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && !mc.isSameThread()) return;
         capturing = false;
     }
 
@@ -218,6 +222,7 @@ public final class GpuParticleRenderer {
             float r, float g, float b, float a,
             float roll, float blockL, float skyL, float litFlag
     ) {
+        if (!isCapturing()) return;
         if (translucent) {
             TRANSLUCENT_BATCH.add(rx, ry, rz, size, u0, v0, u1, v1, r, g, b, a, roll, blockL, skyL, litFlag);
         } else {
