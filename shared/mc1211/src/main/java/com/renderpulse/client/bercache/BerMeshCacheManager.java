@@ -248,7 +248,13 @@ public final class BerMeshCacheManager {
     public static <T extends BlockEntity> boolean tryHandleCached(
             T be, BlockEntityRenderer<T> renderer, float partialTick
     ) {
-        if (capturing || !isActive() || BerCullingHelper.isNonMainWorldBlockEntity(be)) {
+        return tryHandleCached(be, renderer, partialTick, false);
+    }
+
+    public static <T extends BlockEntity> boolean tryHandleCached(
+            T be, BlockEntityRenderer<T> renderer, float partialTick, boolean mainWorldVerified
+    ) {
+        if (capturing || !isActive() || (!mainWorldVerified && BerCullingHelper.isNonMainWorldBlockEntity(be))) {
             return false;
         }
         if (isDynamicEcosystemBer(be, renderer)) {
@@ -270,7 +276,7 @@ public final class BerMeshCacheManager {
         }
 
         Level lvl = be.getLevel();
-        if (lvl == null || lvl.getBlockEntity(pos) != be) {
+        if (lvl == null || (!mainWorldVerified && lvl.getBlockEntity(pos) != be)) {
             return false;
         }
         BlockState curState = be.getBlockState();

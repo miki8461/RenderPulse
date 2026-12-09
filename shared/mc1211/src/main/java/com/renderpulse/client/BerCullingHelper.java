@@ -283,7 +283,23 @@ public final class BerCullingHelper {
     }
 
     public static <T extends BlockEntity> Decision evaluate(T blockEntity, BlockEntityRenderer<T> renderer, Camera camera) {
-        if (!cachedMaster || !cachedBerEnabled || isNonMainWorldBlockEntity(blockEntity)) {
+        return evaluateInternal(blockEntity, renderer, camera, false, null);
+    }
+
+    public static <T extends BlockEntity> Decision evaluateMainWorld(
+            T blockEntity, BlockEntityRenderer<T> renderer, Camera camera, AABB[] outRenderBounds
+    ) {
+        return evaluateInternal(blockEntity, renderer, camera, true, outRenderBounds);
+    }
+
+    private static <T extends BlockEntity> Decision evaluateInternal(
+            T blockEntity, BlockEntityRenderer<T> renderer, Camera camera,
+            boolean mainWorldVerified, AABB[] outRenderBounds
+    ) {
+        if (outRenderBounds != null) {
+            outRenderBounds[0] = null;
+        }
+        if (!cachedMaster || !cachedBerEnabled || (!mainWorldVerified && isNonMainWorldBlockEntity(blockEntity))) {
             return Decision.RENDER_FULL;
         }
 
@@ -312,6 +328,9 @@ public final class BerCullingHelper {
                 if (distSq > 324.0) return Decision.CULL; // 18m cap for chest/crystal shadows
             } else if (!renderer.shouldRenderOffScreen(blockEntity) && distSq > 1024.0) {
                 AABB b = getRenderBoundingBox(renderer, blockEntity);
+                if (outRenderBounds != null) {
+                    outRenderBounds[0] = b;
+                }
                 if (b == null || b.getSize() <= 2.5) {
                     return Decision.CULL; // 32m cap for small non-offscreen machine shadows
                 }
@@ -341,6 +360,9 @@ public final class BerCullingHelper {
             Frustum frustum = currentFrustum;
             if (frustum != null) {
                 AABB raw = getRenderBoundingBox(renderer, blockEntity);
+                if (outRenderBounds != null) {
+                    outRenderBounds[0] = raw;
+                }
                 if (raw != null && !isInfiniteAabb(raw) && raw.getSize() <= 48.0 && !isDefaultUnitBox(raw, pos)) {
                     if (!frustum.isVisible(raw)) {
                         return Decision.CULL;
@@ -367,6 +389,9 @@ public final class BerCullingHelper {
             double worldHeightAtDist = 2.0 * dist * cachedTanHalfFov;
             if (worldHeightAtDist > 0.001) {
                 AABB rawBox = getRenderBoundingBox(renderer, blockEntity);
+                if (outRenderBounds != null) {
+                    outRenderBounds[0] = rawBox;
+                }
                 double approxSize = 1.0;
                 if (rawBox != null && !Double.isInfinite(rawBox.minX) && !Double.isInfinite(rawBox.maxX)) {
                     approxSize = Math.max(0.4, Math.min(8.0, rawBox.getSize()));
@@ -392,10 +417,16 @@ public final class BerCullingHelper {
      * for no-static-model BERs when Proxy LOD is OFF, eliminating sudden pop-out.
      */
     public static <T extends BlockEntity> float getSmoothFadeScale(T blockEntity, BlockEntityRenderer<T> renderer, Camera camera) {
+        return getSmoothFadeScale(blockEntity, renderer, camera, false);
+    }
+
+    public static <T extends BlockEntity> float getSmoothFadeScale(
+            T blockEntity, BlockEntityRenderer<T> renderer, Camera camera, boolean mainWorldVerified
+    ) {
         if (!cachedMaster || !cachedBerEnabled || cachedProxyMode != RenderPulseConfigData.ProxyLodMode.OFF) {
             return 1.0f;
         }
-        if (isNonMainWorldBlockEntity(blockEntity)) {
+        if (!mainWorldVerified && isNonMainWorldBlockEntity(blockEntity)) {
             return 1.0f;
         }
         BlockEntityType<?> type = blockEntity.getType();
