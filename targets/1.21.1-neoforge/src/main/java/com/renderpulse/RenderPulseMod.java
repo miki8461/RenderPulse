@@ -8,6 +8,7 @@ import com.renderpulse.client.RenderPulseCommands;
 import com.renderpulse.client.RenderPulseHud;
 import com.renderpulse.client.RenderPulseScreen;
 import com.renderpulse.client.bercache.BerMeshCacheManager;
+import com.renderpulse.client.gl.GlStateSnapshot;
 import com.renderpulse.client.hiz.HiZOcclusionCuller;
 import com.renderpulse.client.hud.GpuHudCache;
 import com.renderpulse.client.instancing.InstancedBerRenderer;
@@ -96,6 +97,7 @@ public class RenderPulseMod {
                 return;
             }
             DeltaTracker tracker = mc.getTimer();
+            GlStateSnapshot saved = GlStateSnapshot.capture();
             mc.getMainRenderTarget().bindWrite(true);
             ShaderInstance activeShader = RenderSystem.getShader();
             if (activeShader != null) {
@@ -114,12 +116,7 @@ public class RenderPulseMod {
                 layer.render(gg, tracker);
                 gg.flush();
             } finally {
-                RenderSystem.defaultBlendFunc();
-                RenderSystem.disableBlend();
-                RenderSystem.depthMask(true);
-                RenderSystem.depthFunc(GL11.GL_LEQUAL);
-                RenderSystem.enableCull();
-                RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+                saved.restore();
             }
         });
 

@@ -6,6 +6,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferUploader;
 import com.renderpulse.platform.RenderPulsePlatform;
 import com.renderpulse.client.OculusCompat;
+import com.renderpulse.client.gl.GlStateSnapshot;
 import com.renderpulse.client.gl.PersistentRingBuffer;
 import com.renderpulse.config.RenderPulseConfigData;
 import net.minecraft.client.Camera;
@@ -307,7 +308,7 @@ public final class GpuParticleRenderer {
             ringBegunThisFrame = true;
         }
 
-        int prevProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
+        GlStateSnapshot saved = GlStateSnapshot.capture();
         int prevActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
         GlStateManager._activeTexture(GL13.GL_TEXTURE0);
         int prevTex0 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
@@ -315,7 +316,6 @@ public final class GpuParticleRenderer {
         GlStateManager._activeTexture(GL13.GL_TEXTURE1);
         int prevTex1 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
         int prevSampler1 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
-        boolean prevCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         boolean lightLayerOn = false;
 
         try {
@@ -402,17 +402,8 @@ public final class GpuParticleRenderer {
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             GlStateManager._bindTexture(prevTex0);
             GlStateManager._activeTexture(prevActiveTex);
-            GlStateManager._glBindVertexArray(0);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-            GlStateManager._glUseProgram(prevProgram);
             BufferUploader.reset();
-            RenderSystem.disableBlend();
-            RenderSystem.depthMask(true);
-            if (prevCull) {
-                RenderSystem.enableCull();
-            } else {
-                RenderSystem.disableCull();
-            }
+            saved.restore();
 
             OPAQUE_BATCH.clear();
             LIT_BATCH.clear();

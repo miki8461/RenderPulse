@@ -8,6 +8,7 @@ import com.mojang.blaze3d.vertex.BufferUploader;
 import com.renderpulse.platform.RenderPulsePlatform;
 import com.renderpulse.client.FrameBudgetTracker;
 import com.renderpulse.client.RenderPulseProfiler;
+import com.renderpulse.client.gl.GlStateSnapshot;
 import com.renderpulse.client.upscale.WorldUpscaler;
 import com.renderpulse.config.RenderPulseConfigData;
 import com.renderpulse.mixin.BossOverlayAccessor;
@@ -109,6 +110,8 @@ public final class GpuHudCache {
     private static boolean renderingXaeroWaypointsLive = false;
     private static boolean crosshairDeferred = false;
     private static boolean renderingCrosshairLive = false;
+    private static boolean vignetteDeferred = false;
+    private static boolean renderingVignetteLive = false;
 
     private static long statWindowStartNs = System.nanoTime();
     private static int totalFrames = 0;
@@ -143,6 +146,14 @@ public final class GpuHudCache {
 
     public static void markCrosshairDeferred() {
         crosshairDeferred = true;
+    }
+
+    public static boolean isRenderingVignetteLive() {
+        return renderingVignetteLive;
+    }
+
+    public static void markVignetteDeferred() {
+        vignetteDeferred = true;
     }
 
     public static boolean registerXaeroWaypointsHost(Object clientEvents) {
@@ -226,6 +237,8 @@ public final class GpuHudCache {
         renderingXaeroWaypointsLive = false;
         crosshairDeferred = false;
         renderingCrosshairLive = false;
+        vignetteDeferred = false;
+        renderingVignetteLive = false;
         if (hudTarget != null) {
             hudTarget.destroyBuffers();
             hudTarget = null;
@@ -376,6 +389,7 @@ public final class GpuHudCache {
             gg.flush();
             recordFrame(true, now);
             renderXaeroWaypointsLive(outTarget, gg, deltaTracker);
+            renderVignetteLive(mc, outTarget, gg);
             compositeOnto(outTarget);
             renderCrosshairLive(mc, outTarget, gg, deltaTracker);
             renderYsmExtraPlayerLive(mc, gg, deltaTracker.getGameTimeDeltaPartialTick(false));
@@ -390,6 +404,7 @@ public final class GpuHudCache {
         lastRefreshNs = now;
         captureStartNs = now;
         crosshairDeferred = false;
+        vignetteDeferred = false;
         capturingHud = true;
 
         hudTarget.bindWrite(true);
@@ -437,6 +452,7 @@ public final class GpuHudCache {
             if (cacheValid) {
                 Minecraft mc = Minecraft.getInstance();
                 renderXaeroWaypointsLive(dst, gg, deltaTracker);
+                renderVignetteLive(mc, dst, gg);
                 compositeOnto(dst);
                 renderCrosshairLive(mc, dst, gg, deltaTracker);
                 renderYsmExtraPlayerLive(mc, gg, deltaTracker.getGameTimeDeltaPartialTick(false));
@@ -451,6 +467,7 @@ public final class GpuHudCache {
             return;
         }
         renderingXaeroWaypointsLive = true;
+        GlStateSnapshot saved = GlStateSnapshot.capture();
         try {
             dst.bindWrite(true);
             RenderSystem.disableScissor();
@@ -471,7 +488,7 @@ public final class GpuHudCache {
             xaeroPreHandle = null;
             xaeroUsesDeltaTracker = false;
         } finally {
-            RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+            saved.restore();
             renderingXaeroWaypointsLive = false;
         }
     }
@@ -481,6 +498,7 @@ public final class GpuHudCache {
             return;
         }
         renderingCrosshairLive = true;
+        GlStateSnapshot saved = GlStateSnapshot.capture();
         try {
             dst.bindWrite(true);
             RenderSystem.disableScissor();
@@ -496,13 +514,35 @@ public final class GpuHudCache {
             RenderPulsePlatform.LOGGER.warn("Live crosshair passthrough failed; disabling deferred crosshair: {}", t.toString());
             crosshairDeferred = false;
         } finally {
-            RenderSystem.defaultBlendFunc();
-            RenderSystem.disableBlend();
-            RenderSystem.depthMask(true);
-            RenderSystem.depthFunc(GL11.GL_LEQUAL);
-            RenderSystem.enableDepthTest();
-            RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+            saved.restore();
             renderingCrosshairLive = false;
+        }
+    }
+
+    private static void renderVignetteLive(Minecraft mc, RenderTarget dst, GuiGraphics gg) {
+        if (!vignetteDeferred || mc == null || mc.gui == null || dst == null || mc.level == null) {
+            return;
+        }
+        if (!Minecraft.useFancyGraphics()) {
+            return;
+        }
+        renderingVignetteLive = true;
+        GlStateSnapshot saved = GlStateSnapshot.capture();
+        try {
+            // The vignette multiplies the destination (ZERO, ONE_MINUS_SRC_COLOR), so it has to be
+            // drawn against the live scene; drawn into the cleared HUD FBO it would vanish.
+            dst.bindWrite(true);
+            RenderSystem.disableScissor();
+            RenderSystem.colorMask(true, true, true, true);
+            RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+            ((GuiHudAccessor) mc.gui).renderpulse$invokeRenderVignette(gg, mc.getCameraEntity());
+            gg.flush();
+        } catch (Throwable t) {
+            RenderPulsePlatform.LOGGER.warn("Live vignette passthrough failed; disabling deferred vignette: {}", t.toString());
+            vignetteDeferred = false;
+        } finally {
+            saved.restore();
+            renderingVignetteLive = false;
         }
     }
 
@@ -523,7 +563,7 @@ public final class GpuHudCache {
         if (hudTarget == null) return;
         boolean disableSrgb = GL11.glIsEnabled(GL30.GL_FRAMEBUFFER_SRGB);
         boolean prevStencilTest = GL11.glIsEnabled(GL11.GL_STENCIL_TEST);
-        int prevProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
+        GlStateSnapshot saved = GlStateSnapshot.capture();
         int prevActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
         GlStateManager._activeTexture(GL13.GL_TEXTURE0);
         int prevTex0 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
@@ -574,16 +614,8 @@ public final class GpuHudCache {
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             GlStateManager._bindTexture(prevTex0);
             GlStateManager._activeTexture(prevActiveTex);
-            GlStateManager._glBindVertexArray(0);
-            GlStateManager._glUseProgram(prevProgram);
-            RenderSystem.defaultBlendFunc();
-            RenderSystem.disableBlend();
-            RenderSystem.depthMask(true);
-            RenderSystem.depthFunc(GL11.GL_LEQUAL);
-            RenderSystem.enableDepthTest();
-            RenderSystem.enableCull();
-            RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
             BufferUploader.reset();
+            saved.restore();
         }
     }
 
