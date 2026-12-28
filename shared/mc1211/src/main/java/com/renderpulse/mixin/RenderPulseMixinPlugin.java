@@ -73,15 +73,14 @@ public class RenderPulseMixinPlugin implements IMixinConfigPlugin {
                         || mixinClassName.endsWith("SingleQuadParticleMixin")
                         || mixinClassName.endsWith("ForgeParticleRenderMixin")
                         || mixinClassName.endsWith("NeoForgeParticleRenderMixin")
-                        || mixinClassName.endsWith("ParticleAccessor")
         )) {
             return false;
         }
         if (externalParticleRendererPresent && (
-                mixinClassName.endsWith("SingleQuadParticleMixin")
+                mixinClassName.endsWith("ParticleEngineMixin")
+                        || mixinClassName.endsWith("SingleQuadParticleMixin")
                         || mixinClassName.endsWith("ForgeParticleRenderMixin")
                         || mixinClassName.endsWith("NeoForgeParticleRenderMixin")
-                        || mixinClassName.endsWith("ParticleAccessor")
         )) {
             return false;
         }
@@ -116,7 +115,6 @@ public class RenderPulseMixinPlugin implements IMixinConfigPlugin {
                 || mixinClassName.endsWith("SingleQuadParticleMixin")
                 || mixinClassName.endsWith("ForgeParticleRenderMixin")
                 || mixinClassName.endsWith("NeoForgeParticleRenderMixin")
-                || mixinClassName.endsWith("ParticleAccessor")
                 || mixinClassName.endsWith("EmbeddiumHiZMixin")
                 || mixinClassName.endsWith("SodiumHiZMixin")
                 || mixinClassName.endsWith("OculusShadowRendererMixin")
