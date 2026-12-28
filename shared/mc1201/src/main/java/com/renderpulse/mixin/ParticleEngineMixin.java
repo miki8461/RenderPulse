@@ -53,11 +53,11 @@ public abstract class ParticleEngineMixin {
     )
     private void renderpulse$onAddParticle(Particle particle, CallbackInfo ci) {
         if (particle == null
-                || particle instanceof NoRenderParticle
-                || !(particle instanceof ParticleAccessor acc)
                 || !RenderPulseConfigData.masterEnabled
                 || !RenderPulseConfigData.enableParticleThinning
-                || com.renderpulse.platform.RenderPulsePlatform.getExternalParticleRendererMod() != null) {
+                || com.renderpulse.platform.RenderPulsePlatform.getExternalParticleRendererMod() != null
+                || particle instanceof NoRenderParticle
+                || !(particle instanceof ParticleAccessor acc)) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();

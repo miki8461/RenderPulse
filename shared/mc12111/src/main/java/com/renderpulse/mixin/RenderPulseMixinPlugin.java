@@ -48,13 +48,12 @@ public class RenderPulseMixinPlugin implements IMixinConfigPlugin {
         if (externalParticleManagerPresent && (
                 mixinClassName.endsWith("ParticleEngineMixin")
                         || mixinClassName.endsWith("SingleQuadParticleMixin")
-                        || mixinClassName.endsWith("ParticleAccessor")
         )) {
             return false;
         }
         if (externalParticleRendererPresent && (
-                mixinClassName.endsWith("SingleQuadParticleMixin")
-                        || mixinClassName.endsWith("ParticleAccessor")
+                mixinClassName.endsWith("ParticleEngineMixin")
+                        || mixinClassName.endsWith("SingleQuadParticleMixin")
         )) {
             return false;
         }
@@ -72,7 +71,6 @@ public class RenderPulseMixinPlugin implements IMixinConfigPlugin {
                 || mixinClassName.endsWith("GameRendererUpscaleTailMixin")
                 || mixinClassName.endsWith("MinecraftGetTargetMixin")
                 || mixinClassName.endsWith("SingleQuadParticleMixin")
-                || mixinClassName.endsWith("ParticleAccessor")
                 || mixinClassName.endsWith("SodiumHiZMixin");
     }
 
