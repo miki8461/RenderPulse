@@ -89,6 +89,7 @@ public final class RenderPulseClientInit {
         modBus.addListener((RegisterClientReloadListenersEvent e) -> {
             e.registerReloadListener((ResourceManagerReloadListener) rm -> BerMeshCacheManager.onResourceReload());
             e.registerReloadListener((ResourceManagerReloadListener) rm -> InstancedBerRenderer.onResourceReload());
+            e.registerReloadListener((ResourceManagerReloadListener) rm -> GpuHudCache.invalidate());
         });
 
         GpuHudCache.setYsmLiveHook((mc, poseStack, partialTick) -> {

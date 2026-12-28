@@ -64,6 +64,7 @@ public final class HiZOcclusionCuller {
     private static int writeSlot = 0;
     private static int curCount = 0;
     private static boolean acceptingSubmissions = false;
+    private static boolean writeSlotReady = false;
     private static boolean allowOcclusionThisFrame = false;
     private static boolean allowNearChunkOcclusionThisFrame = false;
     private static boolean allowChunkOcclusionThisFrame = false;
@@ -196,6 +197,8 @@ public final class HiZOcclusionCuller {
         chunkSubmittedThisFrame = 0;
         SUBMITTED_CHUNKS.clear();
         acceptingSubmissions = false;
+        writeSlotReady = false;
+        curCount = 0;
 
         if (!RenderPulseConfigData.masterEnabled || !RenderPulseConfigData.enableGpuHiZOcclusion) {
             if (hasHarvestedResults || !berStreakFront.isEmpty() || !entStreakFront.isEmpty() || !chunkStreakFront.isEmpty()) {
@@ -213,7 +216,9 @@ public final class HiZOcclusionCuller {
         boolean shaderNow = OculusCompat.isShaderPackInUse();
         String curPack = shaderNow ? OculusCompat.getCurrentShaderPackName() : "";
         Object curPackToken = shaderNow ? OculusCompat.getCurrentPackToken() : null;
-        if (curLvl != lastBeginLevel || curPackToken != lastBeginPackToken || !curPack.equals(lastBeginPackName)) {
+        if (curLvl != lastBeginLevel
+                || !OculusCompat.samePackIdentity(curPackToken, lastBeginPackToken, curPack, lastBeginPackName)
+                || !curPack.equals(lastBeginPackName)) {
             lastBeginLevel = curLvl;
             lastBeginPackName = curPack;
             lastBeginPackToken = curPackToken;
@@ -343,6 +348,7 @@ public final class HiZOcclusionCuller {
 
         FRAME_VIEW_PROJ.set(projMat).mul(viewMat);
         curCount = 0;
+        writeSlotReady = true;
         acceptingSubmissions = true;
     }
 
@@ -546,7 +552,8 @@ public final class HiZOcclusionCuller {
 
     public static void onAfterOpaqueAndEntities() {
         acceptingSubmissions = false;
-        if (curCount <= 0 || GL_BACKEND.unsupportedOrFailed || !isActive()) {
+        if (!writeSlotReady || curCount <= 0 || GL_BACKEND.unsupportedOrFailed || !isActive()) {
+            writeSlotReady = false;
             return;
         }
 
@@ -597,7 +604,11 @@ public final class HiZOcclusionCuller {
             SLOT_LOOK_Z[writeSlot] = frameLookZ;
             FENCES[writeSlot] = fence;
             writeSlot = (writeSlot + 1) % SLOTS;
+            writeSlotReady = false;
         }
+        // A frame may submit at most once; a failed backend dispatch must not be retried
+        // with the same AABB batch on a later callback.
+        writeSlotReady = false;
     }
 
     public static void invalidateDepthCache() {

@@ -16,6 +16,7 @@ import com.renderpulse.client.OculusCompat;
 import com.renderpulse.client.RenderPulseProfiler;
 import com.renderpulse.client.upscale.WorldUpscaler;
 import com.renderpulse.config.RenderPulseConfigData;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.client.Camera;
@@ -129,11 +130,14 @@ public final class BerMeshCacheManager {
     private static final BerCaptureSource CAPTURE_SOURCE = new BerCaptureSource();
     private static final BufferBuilder MERGE_BUILDER = new BufferBuilder(65536);
 
-    private static final Long2ObjectOpenHashMap<ProbeRecord> PROBES = new Long2ObjectOpenHashMap<>();
+    private static final Long2ObjectLinkedOpenHashMap<ProbeRecord> PROBES = new Long2ObjectLinkedOpenHashMap<>();
+    private static int evictionsThisFrame;
     private static final Long2ObjectOpenHashMap<CachedBerSection> SECTIONS = new Long2ObjectOpenHashMap<>();
+    private static final Long2ObjectOpenHashMap<CachedBerSection> FRAME_ACTIVE_BY_KEY = new Long2ObjectOpenHashMap<>();
     private static final java.util.IdentityHashMap<net.minecraft.world.level.block.entity.BlockEntityType<?>, Boolean> DYNAMIC_ECOSYSTEM_CACHE = new java.util.IdentityHashMap<>();
     private static final List<CachedBerSection> FRAME_ACTIVE_SECTIONS = new ArrayList<>();
     private static final List<CachedBerSection> TEMP_ACTIVE_SECTIONS = new ArrayList<>(64);
+    private static final LinkedHashMap<RenderType, List<CachedBerSection>> DRAW_BUCKETS = new LinkedHashMap<>();
     private static final PoseStack CAPTURE_POSE = new PoseStack();
 
     private static long currentFrame = 0L;
@@ -225,19 +229,21 @@ public final class BerMeshCacheManager {
         boolean shaderNow = OculusCompat.isShaderPackInUse();
         String curPack = shaderNow ? OculusCompat.getCurrentShaderPackName() : "";
         Object curPackToken = shaderNow ? OculusCompat.getCurrentPackToken() : null;
-        if (shaderNow != lastShaderActive || curPackToken != lastShaderPackToken
+        if (shaderNow != lastShaderActive || !OculusCompat.samePackIdentity(curPackToken, lastShaderPackToken, curPack, lastShaderPackName)
                 || !curPack.equals(lastShaderPackName) || curLevel != lastLevel) {
             lastShaderActive = shaderNow;
             lastShaderPackName = curPack;
             lastShaderPackToken = curPackToken;
-            lastLevel = curLevel;
             invalidateAll();
+            lastLevel = curLevel; // invalidateAll also drops the previous level reference.
             ShadowBerCacheBridge.resetErrorFlag();
         }
         if (!shaderNow && ShadowBerCacheBridge.isLastShadowPassActive()) {
             ShadowBerCacheBridge.clearTelemetryWhenNoShaders();
         }
         currentFrame++;
+        BerCaptureSource.resetFrameTypes();
+        evictionsThisFrame = 0;
         capturesThisFrame = 0;
         captureNsThisFrame = 0L;
         auditsThisFrame = 0;
@@ -245,6 +251,7 @@ public final class BerMeshCacheManager {
         frameOpaqueDraws = 0;
         frameTransDraws = 0;
         FRAME_ACTIVE_SECTIONS.clear();
+        FRAME_ACTIVE_BY_KEY.clear();
     }
 
     public static <T extends BlockEntity> boolean tryHandleCached(
@@ -276,8 +283,20 @@ public final class BerMeshCacheManager {
             return false;
         }
         BlockState curState = be.getBlockState();
-        int curLight = lvl != null ? LevelRenderer.getLightColor(lvl, pos) : 15728880;
         ProbeRecord rec = PROBES.get(posLong);
+        // Permanent bypass entries never reach capture/promotion and do not
+        // need a light query on every render call.
+        if (rec != null && rec.state == State.BYPASS_UNSUPPORTED) {
+            return false;
+        }
+        if (rec != null && rec.state == State.BYPASS_EMPTY) {
+            if (rec.stateAtProbe == curState) {
+                return false;
+            }
+            PROBES.remove(posLong);
+            rec = null;
+        }
+        int curLight = lvl != null ? LevelRenderer.getLightColor(lvl, pos) : 15728880;
 
         if (rec != null) {
             switch (rec.state) {
@@ -309,9 +328,11 @@ public final class BerMeshCacheManager {
                     }
                     if (!sec.isCompiled(posLong)) {
                         sec.lastActiveFrame = currentFrame;
+                        FRAME_ACTIVE_BY_KEY.put(rec.sectionKey, sec);
                         return false;
                     }
                     sec.lastActiveFrame = currentFrame;
+                    FRAME_ACTIVE_BY_KEY.put(rec.sectionKey, sec);
                     frameCachedHits++;
                     return true;
                 }
@@ -333,6 +354,7 @@ public final class BerMeshCacheManager {
                     rec = null;
                 }
                 case PROBE_1 -> {
+                    if (currentFrame < rec.nextRetryFrame) return false;
                     if ((currentFrame - rec.probeFrame) < 2L || (lvl.getGameTime() - rec.probeGameTime) < 2L) {
                         return false;
                     }
@@ -350,6 +372,7 @@ public final class BerMeshCacheManager {
         String typeId = RenderPulseProfiler.getTypeId(be.getType());
         BerCaptureSource.CaptureResult result = captureBlockEntity(be, renderer, partialTick);
         captureNsThisFrame += (System.nanoTime() - capT0);
+        if (PROBES.get(posLong) != rec || (rec == null && !reserveProbe())) return false;
         long curGameTime = lvl.getGameTime();
         if (result == null || result.unsupported()) {
             ProbeRecord b = new ProbeRecord(State.BYPASS_UNSUPPORTED, typeId, 0L, currentFrame, curGameTime, curState, curLight, 0L);
@@ -373,14 +396,19 @@ public final class BerMeshCacheManager {
         if (result.contentHash() == rec.hash1 && curState == rec.stateAtProbe && curLight == rec.lightAtProbe) {
             long secKey = SectionPos.asLong(pos);
             CachedBerSection sec = SECTIONS.get(secKey);
-            if (sec == null) {
-                sec = new CachedBerSection(secKey);
-                SECTIONS.put(secKey, sec);
-            }
             AABB bounds = getSafeWorldBounds(be, pos);
             CachedBerSection.BerEntry entry = new CachedBerSection.BerEntry(
                     posLong, pos, curState, curLight, result.contentHash(), result.slices(), bounds, be, currentFrame
             );
+            if (!reserveSection(sec, entry.vertexBytes)) {
+                // Keep this a pending probe, not an animated BER; vanilla draws during backoff.
+                rec.nextRetryFrame = currentFrame + BerCacheBudget.RETRY_FRAMES;
+                return false;
+            }
+            if (sec == null) {
+                sec = new CachedBerSection(secKey);
+                SECTIONS.put(secKey, sec);
+            }
             sec.putOrUpdate(entry, currentFrame);
             sec.lastActiveFrame = currentFrame;
 
@@ -393,6 +421,38 @@ public final class BerMeshCacheManager {
         rec.state = State.ANIMATED;
         rec.nextRetryFrame = currentFrame + ANIMATED_RETRY_INTERVAL;
         return false;
+    }
+
+    private static boolean reserveProbe() {
+        if (PROBES.size() < BerCacheBudget.MAX_PROBES) return true;
+        // Batch the oldest standalone probes. Static probes must stay paired with their entries.
+        var it = PROBES.values().iterator();
+        while (it.hasNext() && PROBES.size() > BerCacheBudget.MAX_PROBES - BerCacheBudget.PROBE_TRIM_BATCH) {
+            if (it.next().state != State.STATIC_CACHED) it.remove();
+        }
+        return PROBES.size() < BerCacheBudget.MAX_PROBES;
+    }
+
+    private static boolean reserveSection(CachedBerSection target, long bytes) {
+        if (bytes > BerCacheBudget.MAX_VERTEX_BYTES) return false;
+        while ((target == null && SECTIONS.size() >= BerCacheBudget.MAX_SECTIONS)
+                || !CachedBerSection.BUDGET.fits(bytes)) {
+            if (evictionsThisFrame >= BerCacheBudget.MAX_EVICTIONS_PER_FRAME) return false;
+            CachedBerSection oldest = null;
+            for (CachedBerSection sec : SECTIONS.values()) {
+                // Also protect last frame's working set until this frame's traversal catches up.
+                if (sec == target || sec.lastActiveFrame >= currentFrame - 1
+                        || FRAME_ACTIVE_BY_KEY.containsKey(sec.sectionKey)) continue;
+                if (oldest == null || sec.lastActiveFrame < oldest.lastActiveFrame) oldest = sec;
+            }
+            if (oldest == null) return false;
+            evictionsThisFrame++;
+            SECTIONS.remove(oldest.sectionKey);
+            var positions = oldest.entryPositions();
+            while (positions.hasNext()) PROBES.remove(positions.nextLong());
+            oldest.destroy();
+        }
+        return true;
     }
 
     static CachedBerSection lookupStaticSectionForShadow(BlockEntity be, float partialTick) {
@@ -412,6 +472,7 @@ public final class BerMeshCacheManager {
         if (sec == null || sec.getCompiledVbos().isEmpty() || !sec.isCompiled(posLong)) {
             return null;
         }
+        sec.lastActiveFrame = currentFrame;
         return sec;
     }
 
@@ -419,13 +480,9 @@ public final class BerMeshCacheManager {
             T be, BlockEntityRenderer<T> renderer, float partialTick
     ) {
         capturing = true;
-        CAPTURE_POSE.pushPose();
-        boolean prevRasterDiscard = org.lwjgl.opengl.GL11.glIsEnabled(org.lwjgl.opengl.GL30.GL_RASTERIZER_DISCARD);
-        int prevProgram = GlStateManager._getInteger(org.lwjgl.opengl.GL20.GL_CURRENT_PROGRAM);
-        int prevDrawFbo = GlStateManager._getInteger(org.lwjgl.opengl.GL30.GL_DRAW_FRAMEBUFFER_BINDING);
-        int prevReadFbo = GlStateManager._getInteger(org.lwjgl.opengl.GL30.GL_READ_FRAMEBUFFER_BINDING);
-        try {
-            if (!prevRasterDiscard) {
+        try (BerGlState state = saveGlState(false)) {
+            CAPTURE_POSE.pushPose();
+            if (!state.discard) {
                 org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL30.GL_RASTERIZER_DISCARD);
             }
             BlockPos pos = be.getBlockPos();
@@ -435,8 +492,7 @@ public final class BerMeshCacheManager {
             int packedLight = lvl != null ? LevelRenderer.getLightColor(lvl, pos) : 15728880;
             CAPTURE_SOURCE.beginCapture();
             renderer.render(be, partialTick, CAPTURE_POSE, CAPTURE_SOURCE, packedLight, OverlayTexture.NO_OVERLAY);
-            boolean touchedGl = GlStateManager._getInteger(org.lwjgl.opengl.GL20.GL_CURRENT_PROGRAM) != prevProgram
-                    || GlStateManager._getInteger(org.lwjgl.opengl.GL30.GL_DRAW_FRAMEBUFFER_BINDING) != prevDrawFbo;
+            boolean touchedGl = state.touchedGl();
             BerCaptureSource.CaptureResult captured = CAPTURE_SOURCE.endCapture();
             if (touchedGl) {
                 return new BerCaptureSource.CaptureResult(List.of(), 0L, true, "direct_gl");
@@ -450,37 +506,45 @@ public final class BerMeshCacheManager {
             }
             return new BerCaptureSource.CaptureResult(List.of(), 0L, true, "ex:" + t.getClass().getSimpleName());
         } finally {
-            if (!prevRasterDiscard) {
-                org.lwjgl.opengl.GL11.glDisable(org.lwjgl.opengl.GL30.GL_RASTERIZER_DISCARD);
+            try {
+                while (!CAPTURE_POSE.clear()) CAPTURE_POSE.popPose();
+            } finally {
+                capturing = false;
             }
-            boolean glDirty = false;
-            if (GlStateManager._getInteger(org.lwjgl.opengl.GL20.GL_CURRENT_PROGRAM) != prevProgram) {
-                glDirty = true;
-                ShaderInstance activeShader = RenderSystem.getShader();
-                if (activeShader != null) {
-                    activeShader.clear();
-                }
-                GlStateManager._glUseProgram(prevProgram);
-            }
-            int curDrawFbo = GlStateManager._getInteger(org.lwjgl.opengl.GL30.GL_DRAW_FRAMEBUFFER_BINDING);
-            int curReadFbo = GlStateManager._getInteger(org.lwjgl.opengl.GL30.GL_READ_FRAMEBUFFER_BINDING);
-            if (curDrawFbo != prevDrawFbo || curReadFbo != prevReadFbo) {
-                glDirty = true;
-                if (prevDrawFbo == prevReadFbo) {
-                    GlStateManager._glBindFramebuffer(org.lwjgl.opengl.GL30.GL_FRAMEBUFFER, prevDrawFbo);
-                } else {
-                    GlStateManager._glBindFramebuffer(org.lwjgl.opengl.GL30.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
-                    GlStateManager._glBindFramebuffer(org.lwjgl.opengl.GL30.GL_READ_FRAMEBUFFER, prevReadFbo);
-                }
-            }
-            if (glDirty) {
-                BufferUploader.reset();
-            }
-            while (!CAPTURE_POSE.clear()) {
-                CAPTURE_POSE.popPose();
-            }
-            capturing = false;
         }
+    }
+
+    static BerGlState saveGlState(boolean shadow) {
+        return new BerGlState() {
+            final ShaderInstance shader = RenderSystem.getShader();
+            final int[] slots = {RenderSystem.getShaderTexture(0), RenderSystem.getShaderTexture(1), RenderSystem.getShaderTexture(2)};
+
+            @Override void restoreEngineState(boolean programChanged, boolean bindingsChanged) {
+                try {
+                    ShaderInstance current = RenderSystem.getShader();
+                    if (programChanged && current != null) current.clear();
+                } finally {
+                    if (shadow || bindingsChanged) BufferUploader.reset();
+                    if (RenderSystem.getShader() != shader) RenderSystem.setShader(() -> shader);
+                    // A raw GL renderer may have changed the active unit behind Mojang's cache.
+                    org.lwjgl.opengl.GL13.glActiveTexture(unit(0));
+                    for (int i = 0; i < slots.length; i++) {
+                        RenderSystem.setShaderTexture(i, slots[i]);
+                        GlStateManager._activeTexture(unit(i));
+                        GlStateManager._bindTexture(textures[i]);
+                    }
+                    GlStateManager._activeTexture(active);
+                    RenderSystem.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+                    RenderSystem.depthFunc(depthFunc);
+                    RenderSystem.depthMask(depthMask);
+                    RenderSystem.blendFuncSeparate(srcRgb, dstRgb, srcA, dstA);
+                    if (blend) RenderSystem.enableBlend(); else RenderSystem.disableBlend();
+                    if (depth) RenderSystem.enableDepthTest(); else RenderSystem.disableDepthTest();
+                    if (cull) RenderSystem.enableCull(); else RenderSystem.disableCull();
+                    RenderSystem.colorMask(mask[0] != 0, mask[1] != 0, mask[2] != 0, mask[3] != 0);
+                }
+            }
+        };
     }
 
     private static int validationCursor = 0;
@@ -509,12 +573,12 @@ public final class BerMeshCacheManager {
         int endIdx = startIdx + validationsLeft;
         int idx = 0;
         LongArrayList emptySectionKeys = null;
-        for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<CachedBerSection> entry : SECTIONS.long2ObjectEntrySet()) {
-            CachedBerSection sec = entry.getValue();
-            if (validationsLeft > 0 && !sec.isEmpty()) {
+        if (validationsLeft > 0) {
+            for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<CachedBerSection> entry : SECTIONS.long2ObjectEntrySet()) {
+                CachedBerSection sec = entry.getValue();
                 boolean inWindow = (idx >= startIdx && idx < endIdx)
                         || (endIdx > totalSections && idx < (endIdx - totalSections));
-                if (inWindow) {
+                if (inWindow && !sec.isEmpty()) {
                     validationsLeft--;
                     LongArrayList evicted = sec.validateEntries(level);
                     if (evicted != null) {
@@ -523,15 +587,13 @@ public final class BerMeshCacheManager {
                         }
                     }
                 }
-            }
-            idx++;
-            if (sec.isEmpty()) {
-                if (emptySectionKeys == null) {
-                    emptySectionKeys = new LongArrayList(4);
+                idx++;
+                if (sec.isEmpty()) {
+                    if (emptySectionKeys == null) {
+                        emptySectionKeys = new LongArrayList(4);
+                    }
+                    emptySectionKeys.add(entry.getLongKey());
                 }
-                emptySectionKeys.add(entry.getLongKey());
-            } else if (sec.lastActiveFrame == currentFrame) {
-                activeSections.add(sec);
             }
         }
         if (totalSections > 0 && ((currentFrame % 15L == 0L)
@@ -539,12 +601,26 @@ public final class BerMeshCacheManager {
                 && !FrameBudgetTracker.isHeavyFrame())) {
             validationCursor = (startIdx + 8) % Math.max(1, totalSections);
         }
+        if (emptySectionKeys == null && !FRAME_ACTIVE_BY_KEY.isEmpty()) {
+            for (CachedBerSection sec : FRAME_ACTIVE_BY_KEY.values()) {
+                if (sec.isEmpty()) {
+                    if (emptySectionKeys == null) emptySectionKeys = new LongArrayList(2);
+                    emptySectionKeys.add(sec.sectionKey);
+                }
+            }
+        }
         if (emptySectionKeys != null) {
             for (int i = 0; i < emptySectionKeys.size(); i++) {
                 CachedBerSection dead = SECTIONS.remove(emptySectionKeys.getLong(i));
                 if (dead != null) {
                     dead.destroy();
                 }
+            }
+        }
+
+        for (CachedBerSection sec : FRAME_ACTIVE_BY_KEY.values()) {
+            if (!sec.isEmpty() && SECTIONS.get(sec.sectionKey) == sec) {
+                activeSections.add(sec);
             }
         }
 
@@ -617,10 +693,14 @@ public final class BerMeshCacheManager {
         frameTransDraws = drawPass(camera, poseStack, projectionMatrix, true);
         publishTelemetry(frameOpaqueDraws + frameTransDraws, FRAME_ACTIVE_SECTIONS.size());
         FRAME_ACTIVE_SECTIONS.clear();
+        FRAME_ACTIVE_BY_KEY.clear();
     }
 
     private static int drawPass(Camera cam, PoseStack poseStack, Matrix4f projMat, boolean transparentPass) {
-        Map<RenderType, List<CachedBerSection>> buckets = new LinkedHashMap<>();
+        Map<RenderType, List<CachedBerSection>> buckets = DRAW_BUCKETS;
+        for (List<CachedBerSection> list : buckets.values()) {
+            list.clear();
+        }
         for (int i = 0; i < FRAME_ACTIVE_SECTIONS.size(); i++) {
             CachedBerSection sec = FRAME_ACTIVE_SECTIONS.get(i);
             for (RenderType rt : sec.getCompiledVbos().keySet()) {
@@ -649,6 +729,9 @@ public final class BerMeshCacheManager {
             for (Map.Entry<RenderType, List<CachedBerSection>> e : buckets.entrySet()) {
                 RenderType rt = e.getKey();
                 List<CachedBerSection> list = e.getValue();
+                if (list.isEmpty()) {
+                    continue;
+                }
                 rt.setupRenderState();
                 try {
                     ShaderInstance shader = RenderSystem.getShader();
@@ -772,6 +855,14 @@ public final class BerMeshCacheManager {
         SECTIONS.clear();
         PROBES.clear();
         FRAME_ACTIVE_SECTIONS.clear();
+        FRAME_ACTIVE_BY_KEY.clear();
+        TEMP_ACTIVE_SECTIONS.clear();
+        for (List<CachedBerSection> bucket : DRAW_BUCKETS.values()) {
+            bucket.clear();
+        }
+        DRAW_BUCKETS.clear();
+        DYNAMIC_ECOSYSTEM_CACHE.clear();
+        lastLevel = null;
         CAPTURE_SOURCE.destroyAll();
         lastCachedHits = 0;
         lastDrawCalls = 0;

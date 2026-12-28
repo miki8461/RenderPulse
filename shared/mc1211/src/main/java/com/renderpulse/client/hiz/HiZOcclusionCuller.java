@@ -104,6 +104,7 @@ public final class HiZOcclusionCuller {
     private static int curCount = 0;
     private static boolean pyramidReady = false;
     private static boolean acceptingSubmissions = false;
+    private static boolean writeSlotReady = false;
     private static boolean allowOcclusionThisFrame = false;
     private static boolean allowNearChunkOcclusionThisFrame = false;
     private static boolean allowChunkOcclusionThisFrame = false;
@@ -215,6 +216,8 @@ public final class HiZOcclusionCuller {
         chunkSubmittedThisFrame = 0;
         SUBMITTED_CHUNKS.clear();
         acceptingSubmissions = false;
+        writeSlotReady = false;
+        curCount = 0;
         pyramidReady = false;
 
         if (!RenderPulseConfigData.masterEnabled || !RenderPulseConfigData.enableGpuHiZOcclusion) {
@@ -233,7 +236,9 @@ public final class HiZOcclusionCuller {
         boolean shaderNow = OculusCompat.isShaderPackInUse();
         String curPack = shaderNow ? OculusCompat.getCurrentShaderPackName() : "";
         Object curPackToken = shaderNow ? OculusCompat.getCurrentPackToken() : null;
-        if (curLvl != lastBeginLevel || curPackToken != lastBeginPackToken || !curPack.equals(lastBeginPackName)) {
+        if (curLvl != lastBeginLevel
+                || !OculusCompat.samePackIdentity(curPackToken, lastBeginPackToken, curPack, lastBeginPackName)
+                || !curPack.equals(lastBeginPackName)) {
             lastBeginLevel = curLvl;
             lastBeginPackName = curPack;
             lastBeginPackToken = curPackToken;
@@ -366,6 +371,7 @@ public final class HiZOcclusionCuller {
 
         FRAME_VIEW_PROJ.set(projMat).mul(viewMat);
         curCount = 0;
+        writeSlotReady = true;
         acceptingSubmissions = true;
     }
 
@@ -592,6 +598,12 @@ public final class HiZOcclusionCuller {
     }
 
     private static boolean buildHiZPyramid(int depthTexId, int depthW, int depthH) {
+        // MIP0_COMP caps each source tile to 16x16 samples.  Above 16x the
+        // fixed 512px pyramid that cap would miss farther depth and cease to
+        // be conservative, so yield Hi-Z for this unusual resolution.
+        if ((long) depthW > (long) HIZ_SIZE * 16L || (long) depthH > (long) HIZ_SIZE * 16L) {
+            return false;
+        }
         int prevProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
         int prevActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
         GlStateManager._activeTexture(GL13.GL_TEXTURE0);
@@ -692,7 +704,8 @@ public final class HiZOcclusionCuller {
 
     public static void onAfterBlockEntities() {
         acceptingSubmissions = false;
-        if (curCount <= 0 || unsupportedOrFailed || !isActive()) {
+        if (!writeSlotReady || curCount <= 0 || unsupportedOrFailed || !isActive()) {
+            writeSlotReady = false;
             return;
         }
 
@@ -769,11 +782,11 @@ public final class HiZOcclusionCuller {
         int prevSampler0 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
         int prevSsboGeneric = GlStateManager._getInteger(GL43.GL_SHADER_STORAGE_BUFFER_BINDING);
         int prevSsbo0 = GL30.glGetIntegeri(GL43.GL_SHADER_STORAGE_BUFFER_BINDING, 0);
-        long prevSsbo0Start = GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_START, 0);
-        long prevSsbo0Size = GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_SIZE, 0);
+        long prevSsbo0Size = prevSsbo0 != 0 ? GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_SIZE, 0) : 0L;
+        long prevSsbo0Start = prevSsbo0Size > 0L ? GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_START, 0) : 0L;
         int prevSsbo1 = GL30.glGetIntegeri(GL43.GL_SHADER_STORAGE_BUFFER_BINDING, 1);
-        long prevSsbo1Start = GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_START, 1);
-        long prevSsbo1Size = GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_SIZE, 1);
+        long prevSsbo1Size = prevSsbo1 != 0 ? GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_SIZE, 1) : 0L;
+        long prevSsbo1Start = prevSsbo1Size > 0L ? GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_START, 1) : 0L;
         try {
             BufferUploader.reset();
             GL33.glBindSampler(0, 0);
@@ -803,6 +816,10 @@ public final class HiZOcclusionCuller {
             GL43.glDispatchCompute((curCount + 63) / 64, 1, 1);
             GL42.glMemoryBarrier(GL43.GL_SHADER_STORAGE_BARRIER_BIT | GL44.GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
 
+            long fence = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            if (fence == 0L) {
+                throw new IllegalStateException("Cannot safely reuse the Hi-Z write slot without a GPU fence");
+            }
             SLOT_COUNTS[writeSlot] = curCount;
             SLOT_CAM_X[writeSlot] = frameCamX;
             SLOT_CAM_Y[writeSlot] = frameCamY;
@@ -810,11 +827,13 @@ public final class HiZOcclusionCuller {
             SLOT_LOOK_X[writeSlot] = frameLookX;
             SLOT_LOOK_Y[writeSlot] = frameLookY;
             SLOT_LOOK_Z[writeSlot] = frameLookZ;
-            FENCES[writeSlot] = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            FENCES[writeSlot] = fence;
             writeSlot = (writeSlot + 1) % SLOTS;
+            writeSlotReady = false;
         } catch (Throwable t) {
             RenderPulsePlatform.LOGGER.error("Hi-Z occlusion compute dispatch failed; disabling Hi-Z culling.", t);
             unsupportedOrFailed = true;
+            writeSlotReady = false;
         } finally {
             if (prevSsbo0 != 0 && prevSsbo0Size > 0L) {
                 GL30.glBindBufferRange(GL43.GL_SHADER_STORAGE_BUFFER, 0, prevSsbo0, prevSsbo0Start, prevSsbo0Size);

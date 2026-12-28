@@ -265,6 +265,12 @@ final class HiZGlBackend {
     }
 
     boolean buildHiZPyramid(int depthTexId, int depthW, int depthH) {
+        // MIP0_COMP caps each source tile to 16x16 samples.  Above 16x the
+        // fixed 512px pyramid that cap would miss farther depth and cease to
+        // be conservative, so yield Hi-Z for this unusual resolution.
+        if ((long) depthW > (long) HIZ_SIZE * 16L || (long) depthH > (long) HIZ_SIZE * 16L) {
+            return false;
+        }
         int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
         int prevActiveTex = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
@@ -378,11 +384,11 @@ final class HiZGlBackend {
         int prevSampler0 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
         int prevSsboGeneric = GL11.glGetInteger(GL43.GL_SHADER_STORAGE_BUFFER_BINDING);
         int prevSsbo0 = GL30.glGetIntegeri(GL43.GL_SHADER_STORAGE_BUFFER_BINDING, 0);
-        long prevSsbo0Start = GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_START, 0);
-        long prevSsbo0Size = GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_SIZE, 0);
+        long prevSsbo0Size = prevSsbo0 != 0 ? GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_SIZE, 0) : 0L;
+        long prevSsbo0Start = prevSsbo0Size > 0L ? GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_START, 0) : 0L;
         int prevSsbo1 = GL30.glGetIntegeri(GL43.GL_SHADER_STORAGE_BUFFER_BINDING, 1);
-        long prevSsbo1Start = GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_START, 1);
-        long prevSsbo1Size = GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_SIZE, 1);
+        long prevSsbo1Size = prevSsbo1 != 0 ? GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_SIZE, 1) : 0L;
+        long prevSsbo1Start = prevSsbo1Size > 0L ? GL32.glGetInteger64i(GL43.GL_SHADER_STORAGE_BUFFER_START, 1) : 0L;
         try {
             GL33.glBindSampler(0, 0);
             GL20.glUseProgram(occProg);
@@ -416,7 +422,11 @@ final class HiZGlBackend {
                     lastFirstDispatchGlErr = err;
                 }
             }
-            return GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            long fence = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            if (fence == 0L) {
+                throw new IllegalStateException("Cannot safely reuse the Hi-Z write slot without a GPU fence");
+            }
+            return fence;
         } catch (Throwable t) {
             RenderPulsePlatform.LOGGER.error("Hi-Z occlusion compute dispatch failed; disabling Hi-Z culling.", t);
             unsupportedOrFailed = true;

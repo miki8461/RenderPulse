@@ -192,6 +192,18 @@ public final class InstancedBerRenderer {
     public static boolean isPersistentBufferActive() { return RING.isPersistentActive(); }
     public static boolean isIndirectDrawActive() { return indirectSupported && indirectCmdVbo != 0; }
 
+    // Decide once, before emitting commands. Keep offsets aligned even if a ring write later fails.
+    private static boolean fitsIndirectCommands() {
+        int remaining = MAX_INDIRECT_COMMANDS;
+        for (Map.Entry<CapturedMesh, FloatBatch> entry : FRAME_BATCHES.entrySet()) {
+            if (entry.getValue().instanceCount() <= 0) continue;
+            int required = entry.getKey().subMeshes.size();
+            if (required > remaining) return false;
+            remaining -= required;
+        }
+        return true;
+    }
+
     public static void onFrameStart() {
         clearFrameBatches();
     }
@@ -350,7 +362,8 @@ public final class InstancedBerRenderer {
         int batches = 0;
         Minecraft mc = Minecraft.getInstance();
         RING.beginFrame();
-        boolean useIndirect = isIndirectDrawActive();
+        boolean useIndirect = isIndirectDrawActive() && fitsIndirectCommands();
+        int prevIndirect = useIndirect ? GL11.glGetInteger(GL40.GL_DRAW_INDIRECT_BUFFER_BINDING) : 0;
 
         int prevProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
         int prevActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
@@ -409,14 +422,11 @@ public final class InstancedBerRenderer {
 
             if (useIndirect) {
                 INDIRECT_CMD_BUF.clear();
-                int cmdCount = 0;
                 for (Map.Entry<CapturedMesh, FloatBatch> entry : FRAME_BATCHES.entrySet()) {
                     int c = entry.getValue().instanceCount();
                     if (c <= 0) continue;
                     for (CapturedMesh.SubMesh sm : entry.getKey().subMeshes) {
-                        if (cmdCount >= MAX_INDIRECT_COMMANDS) break;
                         INDIRECT_CMD_BUF.put(sm.vertexCount).put(c).put(0).put(0);
-                        cmdCount++;
                     }
                 }
                 INDIRECT_CMD_BUF.flip();
@@ -455,7 +465,7 @@ public final class InstancedBerRenderer {
                     GL20.glVertexAttribPointer(5, 2, GL11.GL_FLOAT, false, 5 * Float.BYTES, byteOffset + 3L * Float.BYTES);
                     GL33.glVertexAttribDivisor(5, 1);
 
-                    if (useIndirect && cmdIdx < MAX_INDIRECT_COMMANDS) {
+                    if (useIndirect) {
                         GL40.glDrawArraysIndirect(GL11.GL_TRIANGLES, (long) cmdIdx * 16L);
                     } else {
                         GL31.glDrawArraysInstanced(GL11.GL_TRIANGLES, 0, sm.vertexCount, count);
@@ -468,10 +478,10 @@ public final class InstancedBerRenderer {
             RenderPulsePlatform.LOGGER.error("GPU Instancing batch draw failed; disabling.", t);
             initFailed = true;
         } finally {
-            RING.endFrame();
             if (useIndirect) {
-                GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, 0);
+                GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, prevIndirect);
             }
+            RING.endFrame();
             if (lightLayerOn) {
                 mc.gameRenderer.lightTexture().turnOffLightLayer();
             }

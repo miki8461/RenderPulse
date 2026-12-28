@@ -168,11 +168,11 @@ public final class ForgeConfigBridge {
         RenderPulseConfigData.enableLightColorCache = CLIENT.enableLightColorCache.get();
         RenderPulseConfigData.enableShadowPassCulling = CLIENT.enableShadowPassCulling.get();
         RenderPulseConfigData.enableShadowBerMeshCache = CLIENT.enableShadowBerMeshCache.get();
-        RenderPulseConfigData.detailBerPrefixes = CLIENT.detailBerPrefixes.get().stream().map(String::valueOf).toList();
-        RenderPulseConfigData.neverCullIds = CLIENT.neverCullIds.get().stream().map(String::valueOf).toList();
+        RenderPulseConfigData.detailBerPrefixes = copyRules(CLIENT.detailBerPrefixes.get(), RenderPulseConfigData.DEFAULT_DETAIL_BER_PREFIXES);
+        RenderPulseConfigData.neverCullIds = copyRules(CLIENT.neverCullIds.get(), RenderPulseConfigData.DEFAULT_NEVER_CULL_IDS);
         RenderPulseConfigData.keepNoModelBers = CLIENT.keepNoModelBers.get();
         RenderPulseConfigData.proxyLodMode = CLIENT.proxyLodMode.get();
-        RenderPulseConfigData.proxyBoxPrefixes = CLIENT.proxyBoxPrefixes.get().stream().map(String::valueOf).toList();
+        RenderPulseConfigData.proxyBoxPrefixes = copyRules(CLIENT.proxyBoxPrefixes.get(), RenderPulseConfigData.DEFAULT_PROXY_BOX_PREFIXES);
         RenderPulseConfigData.enableChunkRebuildCoalescing = CLIENT.enableChunkRebuildCoalescing.get();
         RenderPulseConfigData.chunkCoalesceWindowMs = CLIENT.chunkCoalesceWindowMs.get();
         RenderPulseConfigData.enableChunkUploadPacing = CLIENT.enableChunkUploadPacing.get();
@@ -192,6 +192,12 @@ public final class ForgeConfigBridge {
         RenderPulseConfigData.upscaleMode = CLIENT.upscaleMode.get();
         RenderPulseConfigData.upscaleSharpness = CLIENT.upscaleSharpness.get();
         RenderPulseConfigData.reconcilePresetAndMaster();
+    }
+
+    private static List<String> copyRules(List<?> rules, List<String> defaults) {
+        if (rules == null) return defaults; // An explicitly empty list is valid.
+        return rules.stream().filter(s -> s instanceof String text && !text.isBlank())
+                .map(String.class::cast).distinct().toList();
     }
 
     public static void saveToSpec() {
@@ -217,8 +223,11 @@ public final class ForgeConfigBridge {
         CLIENT.enableLightColorCache.set(RenderPulseConfigData.enableLightColorCache);
         CLIENT.enableShadowPassCulling.set(RenderPulseConfigData.enableShadowPassCulling);
         CLIENT.enableShadowBerMeshCache.set(RenderPulseConfigData.enableShadowBerMeshCache);
+        CLIENT.detailBerPrefixes.set(copyRules(RenderPulseConfigData.detailBerPrefixes, RenderPulseConfigData.DEFAULT_DETAIL_BER_PREFIXES));
+        CLIENT.neverCullIds.set(copyRules(RenderPulseConfigData.neverCullIds, RenderPulseConfigData.DEFAULT_NEVER_CULL_IDS));
         CLIENT.keepNoModelBers.set(RenderPulseConfigData.keepNoModelBers);
         CLIENT.proxyLodMode.set(RenderPulseConfigData.proxyLodMode);
+        CLIENT.proxyBoxPrefixes.set(copyRules(RenderPulseConfigData.proxyBoxPrefixes, RenderPulseConfigData.DEFAULT_PROXY_BOX_PREFIXES));
         CLIENT.enableChunkRebuildCoalescing.set(RenderPulseConfigData.enableChunkRebuildCoalescing);
         CLIENT.chunkCoalesceWindowMs.set(RenderPulseConfigData.chunkCoalesceWindowMs);
         CLIENT.enableChunkUploadPacing.set(RenderPulseConfigData.enableChunkUploadPacing);

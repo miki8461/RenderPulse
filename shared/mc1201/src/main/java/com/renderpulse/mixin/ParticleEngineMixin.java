@@ -30,6 +30,18 @@ public abstract class ParticleEngineMixin {
     @Unique
     private final Long2IntOpenHashMap renderpulse$cellCounts = new Long2IntOpenHashMap();
 
+    /** Relative signed cell coordinates avoid aliases from world-coordinate bit masking. */
+    @Unique
+    private long renderpulse$cellOriginX = Long.MIN_VALUE;
+    @Unique
+    private long renderpulse$cellOriginY = Long.MIN_VALUE;
+    @Unique
+    private long renderpulse$cellOriginZ = Long.MIN_VALUE;
+    @Unique
+    private static final long RENDERPULSE_CELL_MASK = (1L << 21) - 1L;
+    @Unique
+    private static final long RENDERPULSE_CELL_BIAS = 1L << 20;
+
     @Unique
     private long renderpulse$lastClearGameTime = Long.MIN_VALUE;
 
@@ -41,6 +53,9 @@ public abstract class ParticleEngineMixin {
         if (!renderpulse$cellCounts.isEmpty()) {
             renderpulse$cellCounts.clear();
         }
+        renderpulse$cellOriginX = Long.MIN_VALUE;
+        renderpulse$cellOriginY = Long.MIN_VALUE;
+        renderpulse$cellOriginZ = Long.MIN_VALUE;
         Minecraft mc = Minecraft.getInstance();
         renderpulse$lastClearGameTime = (mc != null && mc.level != null) ? mc.level.getGameTime() : Long.MIN_VALUE;
         renderpulse$lastClearNano = System.nanoTime();
@@ -73,6 +88,9 @@ public abstract class ParticleEngineMixin {
             if (!renderpulse$cellCounts.isEmpty()) {
                 renderpulse$cellCounts.clear();
             }
+            renderpulse$cellOriginX = Long.MIN_VALUE;
+            renderpulse$cellOriginY = Long.MIN_VALUE;
+            renderpulse$cellOriginZ = Long.MIN_VALUE;
             renderpulse$lastClearGameTime = gameTime;
             renderpulse$lastClearNano = nowNano;
         }
@@ -110,11 +128,26 @@ public abstract class ParticleEngineMixin {
             return;
         }
 
-        // 2x2x2 spatial cell key
-        long cx = ((long) Math.floor(x * 0.5)) & 0x1FFFFFL;
-        long cy = ((long) Math.floor(y * 0.5)) & 0xFFFFFL;
-        long cz = ((long) Math.floor(z * 0.5)) & 0x1FFFFFL;
-        long cellKey = (cx << 42) | (cy << 22) | cz;
+        // 2x2x2 key: signed 21-bit offsets from the camera cell (no world-coordinate wrap).
+        long cx = (long) Math.floor(x * 0.5);
+        long cy = (long) Math.floor(y * 0.5);
+        long cz = (long) Math.floor(z * 0.5);
+        if (renderpulse$cellOriginX == Long.MIN_VALUE) {
+            renderpulse$cellOriginX = (long) Math.floor(cp.x * 0.5);
+            renderpulse$cellOriginY = (long) Math.floor(cp.y * 0.5);
+            renderpulse$cellOriginZ = (long) Math.floor(cp.z * 0.5);
+        }
+        long ox = cx - renderpulse$cellOriginX;
+        long oy = cy - renderpulse$cellOriginY;
+        long oz = cz - renderpulse$cellOriginZ;
+        if (ox < -RENDERPULSE_CELL_BIAS || ox >= RENDERPULSE_CELL_BIAS
+                || oy < -RENDERPULSE_CELL_BIAS || oy >= RENDERPULSE_CELL_BIAS
+                || oz < -RENDERPULSE_CELL_BIAS || oz >= RENDERPULSE_CELL_BIAS) {
+            return;
+        }
+        long cellKey = ((ox + RENDERPULSE_CELL_BIAS) << 42)
+                | ((oy + RENDERPULSE_CELL_BIAS) << 21)
+                | ((oz + RENDERPULSE_CELL_BIAS) & RENDERPULSE_CELL_MASK);
 
         int count = renderpulse$cellCounts.get(cellKey);
         int baseLimit = RenderPulseConfigData.particleMaxPerCell;

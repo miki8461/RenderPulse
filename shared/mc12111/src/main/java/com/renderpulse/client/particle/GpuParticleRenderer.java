@@ -36,6 +36,7 @@ public final class GpuParticleRenderer {
 
     public static final int FLOATS_PER_PARTICLE = 16;
     private static final int STRIDE_BYTES = FLOATS_PER_PARTICLE * Float.BYTES;
+    private static final int MAX_PARTICLES = 65_536;
 
     private static final String VERT_SRC = """
             #version 330 core
@@ -115,8 +116,12 @@ public final class GpuParticleRenderer {
                 float r, float g, float b, float a,
                 float roll, float blockL, float skyL, float litFlag
         ) {
+            if (floatCount / FLOATS_PER_PARTICLE >= MAX_PARTICLES) {
+                return;
+            }
             if (floatCount + FLOATS_PER_PARTICLE > data.length) {
-                data = Arrays.copyOf(data, data.length * 2);
+                int nextLength = Math.min(data.length * 2, MAX_PARTICLES * FLOATS_PER_PARTICLE);
+                data = Arrays.copyOf(data, nextLength);
             }
             int i = floatCount;
             data[i] = rx;
@@ -223,6 +228,14 @@ public final class GpuParticleRenderer {
             float roll, float blockL, float skyL, float litFlag
     ) {
         if (!isCapturing()) return;
+        if (!Float.isFinite(rx) || !Float.isFinite(ry) || !Float.isFinite(rz)
+                || !Float.isFinite(size) || !Float.isFinite(u0) || !Float.isFinite(v0)
+                || !Float.isFinite(u1) || !Float.isFinite(v1) || !Float.isFinite(r)
+                || !Float.isFinite(g) || !Float.isFinite(b) || !Float.isFinite(a)
+                || !Float.isFinite(roll) || !Float.isFinite(blockL)
+                || !Float.isFinite(skyL) || !Float.isFinite(litFlag)) {
+            return;
+        }
         if (translucent) {
             TRANSLUCENT_BATCH.add(rx, ry, rz, size, u0, v0, u1, v1, r, g, b, a, roll, blockL, skyL, litFlag);
         } else {
@@ -278,6 +291,13 @@ public final class GpuParticleRenderer {
         boolean prevDepth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
         boolean prevCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         boolean prevScissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        boolean prevSrgb = GL11.glIsEnabled(GL30.GL_FRAMEBUFFER_SRGB);
+        boolean prevStencil = GL11.glIsEnabled(GL11.GL_STENCIL_TEST);
+        int[] mask = new int[4];
+        GL11.glGetIntegerv(GL11.GL_COLOR_WRITEMASK, mask);
+        int prevDepthFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
+        int[] prevScissorBox = new int[4];
+        GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX, prevScissorBox);
         int prevBlendSrcRgb = GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB);
         int prevBlendDstRgb = GL11.glGetInteger(GL14.GL_BLEND_DST_RGB);
         int prevBlendSrcA = GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA);
@@ -289,6 +309,7 @@ public final class GpuParticleRenderer {
         GL11.glGetIntegerv(GL11.GL_VIEWPORT, prevViewport);
 
         int draws = 0;
+        int drawn = 0;
         try {
             int fbo = getOrBindTargetFbo(colorTexId, depthTexId);
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
@@ -332,8 +353,10 @@ public final class GpuParticleRenderer {
                 GL11.glDisable(GL11.GL_BLEND);
                 GL11.glDepthMask(true);
                 GL20.glUniform1f(uAlphaCutoff, 0.1f);
-                drawBatch(OPAQUE_BATCH);
-                draws++;
+                if (drawBatch(OPAQUE_BATCH)) {
+                    drawn += opaqueCount;
+                    draws++;
+                }
             }
             if (transCount > 0) {
                 GL11.glEnable(GL11.GL_BLEND);
@@ -341,12 +364,14 @@ public final class GpuParticleRenderer {
                 GL14.glBlendFuncSeparate(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
                 GL11.glDepthMask(false);
                 GL20.glUniform1f(uAlphaCutoff, 0.00392f);
-                drawBatch(TRANSLUCENT_BATCH);
-                draws++;
+                if (drawBatch(TRANSLUCENT_BATCH)) {
+                    drawn += transCount;
+                    draws++;
+                }
             }
 
             RING_BUFFER.endFrame();
-            lastParticlesCount = totalCount;
+            lastParticlesCount = drawn;
             lastDrawCount = draws;
             if (!loggedActive) {
                 loggedActive = true;
@@ -362,12 +387,17 @@ public final class GpuParticleRenderer {
             OPAQUE_BATCH.clear();
             TRANSLUCENT_BATCH.clear();
             GL11.glDepthMask(prevDepthMask);
+            GL11.glDepthFunc(prevDepthFunc);
             GL20.glBlendEquationSeparate(prevBlendEqRgb, prevBlendEqA);
             GL14.glBlendFuncSeparate(prevBlendSrcRgb, prevBlendDstRgb, prevBlendSrcA, prevBlendDstA);
             if (prevBlend) GL11.glEnable(GL11.GL_BLEND); else GL11.glDisable(GL11.GL_BLEND);
             if (prevDepth) GL11.glEnable(GL11.GL_DEPTH_TEST); else GL11.glDisable(GL11.GL_DEPTH_TEST);
             if (prevCull) GL11.glEnable(GL11.GL_CULL_FACE); else GL11.glDisable(GL11.GL_CULL_FACE);
             if (prevScissor) GL11.glEnable(GL11.GL_SCISSOR_TEST); else GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            if (prevSrgb) GL11.glEnable(GL30.GL_FRAMEBUFFER_SRGB); else GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB);
+            if (prevStencil) GL11.glEnable(GL11.GL_STENCIL_TEST); else GL11.glDisable(GL11.GL_STENCIL_TEST);
+            GL11.glColorMask(mask[0] != 0, mask[1] != 0, mask[2] != 0, mask[3] != 0);
+            GL11.glScissor(prevScissorBox[0], prevScissorBox[1], prevScissorBox[2], prevScissorBox[3]);
             GL33.glBindSampler(1, prevSampler1);
             GL13.glActiveTexture(GL13.GL_TEXTURE1);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex1);
@@ -384,9 +414,9 @@ public final class GpuParticleRenderer {
         }
     }
 
-    private static void drawBatch(ParticleBatch batch) {
+    private static boolean drawBatch(ParticleBatch batch) {
         long byteOffset = RING_BUFFER.writeFloats(batch.data, batch.floatCount);
-        if (byteOffset < 0L) return;
+        if (byteOffset < 0L) return false;
         int vbo = RING_BUFFER.getLastWriteBufferId();
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
         GL20.glVertexAttribPointer(0, 4, GL11.GL_FLOAT, false, STRIDE_BYTES, byteOffset);
@@ -394,6 +424,7 @@ public final class GpuParticleRenderer {
         GL20.glVertexAttribPointer(2, 4, GL11.GL_FLOAT, false, STRIDE_BYTES, byteOffset + 32L);
         GL20.glVertexAttribPointer(3, 4, GL11.GL_FLOAT, false, STRIDE_BYTES, byteOffset + 48L);
         GL31.glDrawArraysInstanced(GL11.GL_TRIANGLES, 0, 6, batch.particleCount());
+        return true;
     }
 
     private static int getOrBindTargetFbo(int colorTexId, int depthTexId) {

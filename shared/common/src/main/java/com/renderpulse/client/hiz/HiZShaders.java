@@ -85,53 +85,55 @@ public final class HiZShaders {
             uniform int uCheckSubRect;
             uniform int uMetaOutIdx;
 
+            uint detectSubRect() {
+                // Any hit in these five sampled columns puts globalMaxX beyond
+                // the allowed cutoff. Check them every dispatch, even on pack reloads.
+                for (int r = 0; r < 16; r++) {
+                    int gy = 12 + r * 18;
+                    for (int x = uHizSize - 1; x > uHizSize - 10; x -= 2) {
+                        if (texelFetch(uHizTex, ivec2(x, gy), 0).r < 0.99999) return 0u;
+                    }
+                }
+
+                int globalMaxX = -1;
+                int rowMax[16];
+                int possibleRows = 16;
+                for (int r = 0; r < 16; r++) {
+                    int gy = 12 + r * 18;
+                    // The maximum can only grow. A hit farther left can never align.
+                    int minX = max(64, globalMaxX - 4);
+                    int rx = -1;
+                    for (int x = uHizSize - 11; x >= minX; x -= 2) {
+                        if (texelFetch(uHizTex, ivec2(x, gy), 0).r < 0.99999) {
+                            rx = x;
+                            break;
+                        }
+                    }
+                    if (rx < 0 && --possibleRows < 6) return 0u;
+                    rowMax[r] = rx;
+                    globalMaxX = max(globalMaxX, rx);
+                }
+                int alignedRows = 0;
+                for (int r = 0; r < 16; r++) {
+                    if (rowMax[r] >= 0 && globalMaxX - rowMax[r] <= 4) alignedRows++;
+                }
+                if (alignedRows < 6) return 0u;
+
+                int topY = min(uHizSize - 2, globalMaxX + 6);
+                for (int c = 0; c < 16; c++) {
+                    int gx = 16 + c * 30;
+                    if (texelFetch(uHizTex, ivec2(gx, topY), 0).r < 0.99999
+                            || texelFetch(uHizTex, ivec2(gx, uHizSize - 2), 0).r < 0.99999) {
+                        return 0u;
+                    }
+                }
+                return uint(globalMaxX);
+            }
+
             void main() {
                 int id = int(gl_GlobalInvocationID.x);
                 if (id == 0 && uMetaOutIdx >= 0) {
-                    uint detected = 0u;
-                    if (uCheckSubRect != 0) {
-                        int globalMaxX = -1;
-                        int rowMax[16];
-                        for (int r = 0; r < 16; r++) {
-                            int gy = 12 + r * 18;
-                            int rx = -1;
-                            for (int x = uHizSize - 1; x >= 64; x -= 2) {
-                                float d = texelFetch(uHizTex, ivec2(x, gy), 0).r;
-                                if (d < 0.99999) {
-                                    rx = x;
-                                    break;
-                                }
-                            }
-                            rowMax[r] = rx;
-                            if (rx > globalMaxX) {
-                                globalMaxX = rx;
-                            }
-                        }
-                        if (globalMaxX >= 64 && globalMaxX <= uHizSize - 10) {
-                            int alignedRows = 0;
-                            for (int r = 0; r < 16; r++) {
-                                if (rowMax[r] >= 0 && (globalMaxX - rowMax[r]) <= 4) {
-                                    alignedRows++;
-                                }
-                            }
-                            if (alignedRows >= 6) {
-                                bool topClear = true;
-                                int topY = min(uHizSize - 2, globalMaxX + 6);
-                                for (int c = 0; c < 16; c++) {
-                                    int gx = 16 + c * 30;
-                                    if (texelFetch(uHizTex, ivec2(gx, topY), 0).r < 0.99999
-                                            || texelFetch(uHizTex, ivec2(gx, uHizSize - 2), 0).r < 0.99999) {
-                                        topClear = false;
-                                        break;
-                                    }
-                                }
-                                if (topClear) {
-                                    detected = uint(globalMaxX);
-                                }
-                            }
-                        }
-                    }
-                    vis[uMetaOutIdx] = detected;
+                    vis[uMetaOutIdx] = uCheckSubRect != 0 ? detectSubRect() : 0u;
                 }
                 if (id >= uCount) return;
 

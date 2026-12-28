@@ -11,7 +11,6 @@ import com.renderpulse.config.RenderPulseConfigData;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.particle.ParticleRenderType;
-import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import org.joml.Matrix4f;
@@ -21,6 +20,7 @@ import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
+import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
@@ -40,6 +40,7 @@ public final class GpuParticleRenderer {
 
     public static final int FLOATS_PER_PARTICLE = 16;
     private static final int STRIDE_BYTES = FLOATS_PER_PARTICLE * Float.BYTES;
+    private static final int MAX_PARTICLES = 65_536;
 
     private static final String VERT_SRC = """
             #version 330 core
@@ -139,8 +140,12 @@ public final class GpuParticleRenderer {
                 float r, float g, float b, float a,
                 float roll, float blockL, float skyL, float litFlag
         ) {
+            if (floatCount / FLOATS_PER_PARTICLE >= MAX_PARTICLES) {
+                return;
+            }
             if (floatCount + FLOATS_PER_PARTICLE > data.length) {
-                data = Arrays.copyOf(data, data.length * 2);
+                int nextLength = Math.min(data.length * 2, MAX_PARTICLES * FLOATS_PER_PARTICLE);
+                data = Arrays.copyOf(data, nextLength);
             }
             int i = floatCount;
             data[i] = rx;
@@ -273,6 +278,13 @@ public final class GpuParticleRenderer {
             float roll, int packedLight
     ) {
         if (!capturing || !RenderSystem.isOnRenderThread()) return;
+        if (!Float.isFinite(rx) || !Float.isFinite(ry) || !Float.isFinite(rz)
+                || !Float.isFinite(size) || !Float.isFinite(u0) || !Float.isFinite(v0)
+                || !Float.isFinite(u1) || !Float.isFinite(v1) || !Float.isFinite(r)
+                || !Float.isFinite(g) || !Float.isFinite(b) || !Float.isFinite(a)
+                || !Float.isFinite(roll)) {
+            return;
+        }
         float blockL = ((packedLight & 0xFFFF) >> 4) / 15.0f;
         float skyL = (((packedLight >> 16) & 0xFFFF) >> 4) / 15.0f;
         if (type == ParticleRenderType.PARTICLE_SHEET_OPAQUE) {
@@ -308,7 +320,12 @@ public final class GpuParticleRenderer {
         }
 
         int prevProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
+        int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+        int prevVbo = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+        int prevLight = RenderSystem.getShaderTexture(2);
         int prevActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
+        GlStateManager._activeTexture(GL13.GL_TEXTURE2);
+        int prevTex2 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         GlStateManager._activeTexture(GL13.GL_TEXTURE0);
         int prevTex0 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
         int prevSampler0 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
@@ -316,6 +333,27 @@ public final class GpuParticleRenderer {
         int prevTex1 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
         int prevSampler1 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
         boolean prevCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
+        boolean prevBlend = GL11.glIsEnabled(GL11.GL_BLEND);
+        boolean prevDepth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+        boolean prevScissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        boolean prevSrgb = GL11.glIsEnabled(GL30.GL_FRAMEBUFFER_SRGB);
+        boolean prevStencil = GL11.glIsEnabled(GL11.GL_STENCIL_TEST);
+        int[] mask = new int[4];
+        GL11.glGetIntegerv(GL11.GL_COLOR_WRITEMASK, mask);
+        boolean prevDepthMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
+        int prevDepthFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
+        int prevBlendSrcRgb = GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB);
+        int prevBlendDstRgb = GL11.glGetInteger(GL14.GL_BLEND_DST_RGB);
+        int prevBlendSrcA = GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA);
+        int prevBlendDstA = GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA);
+        int prevBlendEqRgb = GL11.glGetInteger(GL20.GL_BLEND_EQUATION_RGB);
+        int prevBlendEqA = GL11.glGetInteger(GL20.GL_BLEND_EQUATION_ALPHA);
+        int[] prevScissorBox = new int[4];
+        GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX, prevScissorBox);
+        int[] prevViewport = new int[4];
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, prevViewport);
+        int prevDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        int prevReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
         boolean lightLayerOn = false;
 
         try {
@@ -335,10 +373,7 @@ public final class GpuParticleRenderer {
             CAM_RIGHT.set(1.0f, 0.0f, 0.0f).rotate(camRot);
             CAM_UP.set(0.0f, 1.0f, 0.0f).rotate(camRot);
 
-            ShaderInstance prevShader = RenderSystem.getShader();
-            if (prevShader != null) {
-                prevShader.clear();
-            }
+            // Don't clear the vanilla shader: that also unbinds its other samplers.
             GlStateManager._glUseProgram(program);
             uploadMat4(uViewLoc, COMBINED_VIEW);
             uploadMat4(uProjLoc, RenderSystem.getProjectionMatrix());
@@ -392,9 +427,15 @@ public final class GpuParticleRenderer {
             RenderPulsePlatform.LOGGER.error("GPU Particle Renderer failed; disabling.", t);
             initFailed = true;
         } finally {
-            if (lightLayerOn) {
-                mc.gameRenderer.lightTexture().turnOffLightLayer();
+            try {
+                if (lightLayerOn) mc.gameRenderer.lightTexture().turnOffLightLayer();
+            } catch (Throwable t) {
+                initFailed = true;
+                RenderPulsePlatform.LOGGER.error("GPU particle cleanup failed; disabling.", t);
             }
+            RenderSystem.setShaderTexture(2, prevLight);
+            GlStateManager._activeTexture(GL13.GL_TEXTURE2);
+            GlStateManager._bindTexture(prevTex2);
             GL33.glBindSampler(1, prevSampler1);
             GL33.glBindSampler(0, prevSampler0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE1);
@@ -402,17 +443,25 @@ public final class GpuParticleRenderer {
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             GlStateManager._bindTexture(prevTex0);
             GlStateManager._activeTexture(prevActiveTex);
-            GlStateManager._glBindVertexArray(0);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-            GlStateManager._glUseProgram(prevProgram);
             BufferUploader.reset();
-            RenderSystem.disableBlend();
-            RenderSystem.depthMask(true);
-            if (prevCull) {
-                RenderSystem.enableCull();
-            } else {
-                RenderSystem.disableCull();
-            }
+            GlStateManager._glBindVertexArray(prevVao);
+            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, prevVbo);
+            GlStateManager._glUseProgram(prevProgram);
+            RenderSystem.depthMask(prevDepthMask);
+            RenderSystem.depthFunc(prevDepthFunc);
+            GL20.glBlendEquationSeparate(prevBlendEqRgb, prevBlendEqA);
+            RenderSystem.blendFuncSeparate(prevBlendSrcRgb, prevBlendDstRgb, prevBlendSrcA, prevBlendDstA);
+            if (prevBlend) RenderSystem.enableBlend(); else RenderSystem.disableBlend();
+            if (prevDepth) RenderSystem.enableDepthTest(); else RenderSystem.disableDepthTest();
+            if (prevCull) RenderSystem.enableCull(); else RenderSystem.disableCull();
+            if (prevScissor) RenderSystem.enableScissor(prevScissorBox[0], prevScissorBox[1], prevScissorBox[2], prevScissorBox[3]);
+            else RenderSystem.disableScissor();
+            if (prevSrgb) GL11.glEnable(GL30.GL_FRAMEBUFFER_SRGB); else GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB);
+            if (prevStencil) GL11.glEnable(GL11.GL_STENCIL_TEST); else GL11.glDisable(GL11.GL_STENCIL_TEST);
+            RenderSystem.colorMask(mask[0] != 0, mask[1] != 0, mask[2] != 0, mask[3] != 0);
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevReadFbo);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+            RenderSystem.viewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
 
             OPAQUE_BATCH.clear();
             LIT_BATCH.clear();

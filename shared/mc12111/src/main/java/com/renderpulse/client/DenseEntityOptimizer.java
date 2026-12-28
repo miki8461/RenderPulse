@@ -1,6 +1,7 @@
 package com.renderpulse.client;
 
 import com.renderpulse.config.RenderPulseConfigData;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -22,6 +23,8 @@ public final class DenseEntityOptimizer {
     private static final Long2IntOpenHashMap DROP_CELL_COUNTS = new Long2IntOpenHashMap();
     private static final Long2IntOpenHashMap XP_CELL_COUNTS = new Long2IntOpenHashMap();
     private static final Long2IntOpenHashMap MOB_CELL_COUNTS = new Long2IntOpenHashMap();
+    /** Entity ids already judged in the primary pass this frame. */
+    private static final IntOpenHashSet SEEN_ENTITY_IDS = new IntOpenHashSet();
 
     private static boolean cachedEnabled = true;
     private static int cachedMaxDrops = 3;
@@ -39,6 +42,7 @@ public final class DenseEntityOptimizer {
         DROP_CELL_COUNTS.clear();
         XP_CELL_COUNTS.clear();
         MOB_CELL_COUNTS.clear();
+        SEEN_ENTITY_IDS.clear();
 
         cachedEnabled = RenderPulseConfigData.masterEnabled
                 && RenderPulseConfigData.enableDenseEntityOptimization;
@@ -48,6 +52,27 @@ public final class DenseEntityOptimizer {
 
     public static boolean shouldThinDenseEntity(Entity entity, double distSq) {
         if (!cachedEnabled || entity == null || entity instanceof Player) {
+            return false;
+        }
+
+        if (!(entity instanceof ItemEntity)
+                && !(entity instanceof ExperienceOrb)
+                && !(entity instanceof Mob)) {
+            return false;
+        }
+
+        // shouldRender can be called more than once for outlines/layers.  Only the
+        // first primary-pass judgment participates in cell budgeting; never let a
+        // later pass turn an already-rendered entity into a different decision.
+        int entityId = entity.getId();
+        if (SEEN_ENTITY_IDS.contains(entityId)) {
+            return false;
+        }
+        SEEN_ENTITY_IDS.add(entityId);
+
+        // Keep the near field intact: dense deduplication is only for distant,
+        // overlapping detail where hiding one instance is not perceptible.
+        if (distSq <= 9.0) {
             return false;
         }
 

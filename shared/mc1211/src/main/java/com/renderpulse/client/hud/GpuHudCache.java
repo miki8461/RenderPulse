@@ -16,8 +16,8 @@ import com.renderpulse.mixin.GuiHudAccessor;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.BossEvent;
@@ -31,12 +31,14 @@ import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL14;
+import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL33;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.List;
@@ -89,7 +91,21 @@ public final class GpuHudCache {
     private static RenderTarget prevTarget = null;
     private static boolean cacheValid = false;
     private static long lastRefreshNs = 0L;
+    // Render-thread scratch only. Keep the saved state in locals across the draw.
+    private static final int[] GL_QUERY = new int[4];
     private static int lastFingerprint = 0;
+    private static WeakReference<ClientLevel> fingerprintLevel;
+    private static final long CONTENT_SAMPLE_NS = 100_000_000L;
+    private static final ItemFingerprint[] HOTBAR = new ItemFingerprint[9];
+    private static final ItemFingerprint OFFHAND = new ItemFingerprint();
+    static {
+        java.util.Arrays.setAll(HOTBAR, i -> new ItemFingerprint());
+    }
+
+    private static List<?> lastChatLines = null;
+    private static int lastChatSize = -1;
+    private static int lastChatContentHash = 0;
+    private static long lastChatHashNs = Long.MIN_VALUE;
 
     private static long captureStartNs = 0L;
     private static boolean measuringPassthrough = false;
@@ -191,6 +207,13 @@ public final class GpuHudCache {
 
     public static void invalidate() {
         cacheValid = false;
+        fingerprintLevel = null;
+        for (ItemFingerprint slot : HOTBAR) slot.clear();
+        OFFHAND.clear();
+        lastChatLines = null;
+        lastChatSize = -1;
+        lastChatContentHash = 0;
+        lastChatHashNs = Long.MIN_VALUE;
     }
 
     public static void ensureEnded() {
@@ -215,7 +238,7 @@ public final class GpuHudCache {
         capturingHud = false;
         measuringPassthrough = false;
         prevTarget = null;
-        cacheValid = false;
+        invalidate();
         emaCaptureMs = 1.5;
         completedCaptures = 0;
         lightweightPassthrough = false;
@@ -307,7 +330,12 @@ public final class GpuHudCache {
         Minecraft mc = Minecraft.getInstance();
         if (!isActive(mc)) {
             cacheValid = false;
+            if (fingerprintLevel != null) invalidate();
             return false;
+        }
+        if (fingerprintLevel == null || fingerprintLevel.get() != mc.level) {
+            invalidate();
+            fingerprintLevel = new WeakReference<>(mc.level);
         }
 
         if (lightweightPassthrough) {
@@ -331,18 +359,32 @@ public final class GpuHudCache {
         }
 
         boolean outStencil = WorldUpscaler.isStencilEnabledSafe(outTarget);
-        if (hudTarget == null || hudTarget.width != outTarget.width || hudTarget.height != outTarget.height) {
-            if (hudTarget != null) {
-                hudTarget.destroyBuffers();
-            }
-            hudTarget = new TextureTarget(outTarget.width, outTarget.height, true, Minecraft.ON_OSX);
-            if (outStencil) {
-                WorldUpscaler.enableStencilSafe(hudTarget);
-            }
+        boolean resize = hudTarget == null || hudTarget.width != outTarget.width || hudTarget.height != outTarget.height;
+        if (resize || (outStencil && !WorldUpscaler.isStencilEnabledSafe(hudTarget))) {
             cacheValid = false;
-        } else if (outStencil && !WorldUpscaler.isStencilEnabledSafe(hudTarget)) {
-            WorldUpscaler.enableStencilSafe(hudTarget);
-            cacheValid = false;
+            try {
+                if (resize) {
+                    if (hudTarget != null) hudTarget.destroyBuffers();
+                    hudTarget = null;
+                    hudTarget = new TextureTarget(outTarget.width, outTarget.height, true, Minecraft.ON_OSX);
+                }
+                if (outStencil) WorldUpscaler.enableStencilSafe(hudTarget);
+                hudTarget.bindWrite(true);
+                hudTarget.checkStatus();
+            } catch (Throwable t) {
+                initFailed = true;
+                TextureTarget failed = hudTarget;
+                hudTarget = null;
+                try {
+                    if (failed != null) failed.destroyBuffers();
+                } catch (Throwable cleanup) {
+                    t.addSuppressed(cleanup);
+                }
+                RenderPulsePlatform.LOGGER.error("HUD framebuffer unavailable; using vanilla HUD.", t);
+                return false;
+            } finally {
+                outTarget.bindWrite(true);
+            }
         }
 
         long now = System.nanoTime();
@@ -362,7 +404,7 @@ public final class GpuHudCache {
             minInteractiveIntervalNs = Math.max(minInteractiveIntervalNs, 90_000_000L);
         }
 
-        int fp = computeFingerprint(mc);
+        int fp = computeFingerprint(mc, curSlot, now);
         long elapsedNs = now - lastRefreshNs;
         boolean fpChanged = (fp != lastFingerprint);
         boolean withinIdleWindow = elapsedNs < intervalNs
@@ -420,7 +462,15 @@ public final class GpuHudCache {
             return;
         }
         if (!capturingHud) return;
-        gg.flush();
+        RenderTarget dst = prevTarget;
+        cacheValid = false;
+        try {
+            gg.flush();
+        } finally {
+            capturingHud = false;
+            prevTarget = null;
+            if (dst != null) dst.bindWrite(true);
+        }
         double ms = (System.nanoTime() - captureStartNs) / 1_000_000.0;
         emaCaptureMs = (completedCaptures == 0) ? ms : (emaCaptureMs * 0.8 + ms * 0.2);
         completedCaptures++;
@@ -428,11 +478,7 @@ public final class GpuHudCache {
             lightweightPassthrough = true;
         }
 
-        capturingHud = false;
         cacheValid = hudTarget != null;
-
-        RenderTarget dst = prevTarget;
-        prevTarget = null;
         if (dst != null) {
             if (cacheValid) {
                 Minecraft mc = Minecraft.getInstance();
@@ -521,27 +567,45 @@ public final class GpuHudCache {
 
     private static void compositeOnto(RenderTarget dst) {
         if (hudTarget == null) return;
-        boolean disableSrgb = GL11.glIsEnabled(GL30.GL_FRAMEBUFFER_SRGB);
-        boolean prevStencilTest = GL11.glIsEnabled(GL11.GL_STENCIL_TEST);
+        int prevDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        int prevReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
         int prevProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
+        int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+        int prevVbo = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
         int prevActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
         GlStateManager._activeTexture(GL13.GL_TEXTURE0);
         int prevTex0 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
         int prevSampler0 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
+        boolean prevBlend = GL11.glIsEnabled(GL11.GL_BLEND);
+        boolean prevDepth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+        boolean prevCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
+        boolean prevScissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        boolean prevSrgb = GL11.glIsEnabled(GL30.GL_FRAMEBUFFER_SRGB);
+        boolean prevStencil = GL11.glIsEnabled(GL11.GL_STENCIL_TEST);
+        GL11.glGetIntegerv(GL11.GL_COLOR_WRITEMASK, GL_QUERY);
+        boolean red = GL_QUERY[0] != 0, green = GL_QUERY[1] != 0;
+        boolean blue = GL_QUERY[2] != 0, alpha = GL_QUERY[3] != 0;
+        boolean prevDepthMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
+        int prevDepthFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
+        int prevBlendSrcRgb = GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB);
+        int prevBlendDstRgb = GL11.glGetInteger(GL14.GL_BLEND_DST_RGB);
+        int prevBlendSrcA = GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA);
+        int prevBlendDstA = GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA);
+        int prevBlendEqRgb = GL11.glGetInteger(GL20.GL_BLEND_EQUATION_RGB);
+        int prevBlendEqA = GL11.glGetInteger(GL20.GL_BLEND_EQUATION_ALPHA);
+        int sx = 0, sy = 0, sw = 0, sh = 0;
+        if (prevScissor) {
+            GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX, GL_QUERY);
+            sx = GL_QUERY[0]; sy = GL_QUERY[1]; sw = GL_QUERY[2]; sh = GL_QUERY[3];
+        }
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, GL_QUERY);
+        int vx = GL_QUERY[0], vy = GL_QUERY[1], vw = GL_QUERY[2], vh = GL_QUERY[3];
         try {
             BufferUploader.reset();
-            ShaderInstance prevShader = RenderSystem.getShader();
-            if (prevShader != null) {
-                prevShader.clear();
-            }
             dst.bindWrite(true);
 
-            if (disableSrgb) {
-                GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB);
-            }
-            if (prevStencilTest) {
-                GL11.glDisable(GL11.GL_STENCIL_TEST);
-            }
+            GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB);
+            GL11.glDisable(GL11.GL_STENCIL_TEST);
             RenderSystem.disableScissor();
             RenderSystem.colorMask(true, true, true, true);
             RenderSystem.disableDepthTest();
@@ -564,26 +628,29 @@ public final class GpuHudCache {
             initFailed = true;
             cacheValid = false;
         } finally {
-            if (disableSrgb) {
-                GL11.glEnable(GL30.GL_FRAMEBUFFER_SRGB);
-            }
-            if (prevStencilTest) {
-                GL11.glEnable(GL11.GL_STENCIL_TEST);
-            }
+            if (prevSrgb) GL11.glEnable(GL30.GL_FRAMEBUFFER_SRGB); else GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB);
+            if (prevStencil) GL11.glEnable(GL11.GL_STENCIL_TEST); else GL11.glDisable(GL11.GL_STENCIL_TEST);
             GL33.glBindSampler(0, prevSampler0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             GlStateManager._bindTexture(prevTex0);
             GlStateManager._activeTexture(prevActiveTex);
-            GlStateManager._glBindVertexArray(0);
-            GlStateManager._glUseProgram(prevProgram);
-            RenderSystem.defaultBlendFunc();
-            RenderSystem.disableBlend();
-            RenderSystem.depthMask(true);
-            RenderSystem.depthFunc(GL11.GL_LEQUAL);
-            RenderSystem.enableDepthTest();
-            RenderSystem.enableCull();
-            RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
             BufferUploader.reset();
+            GlStateManager._glBindVertexArray(prevVao);
+            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, prevVbo);
+            GlStateManager._glUseProgram(prevProgram);
+            RenderSystem.depthMask(prevDepthMask);
+            RenderSystem.depthFunc(prevDepthFunc);
+            GL20.glBlendEquationSeparate(prevBlendEqRgb, prevBlendEqA);
+            RenderSystem.blendFuncSeparate(prevBlendSrcRgb, prevBlendDstRgb, prevBlendSrcA, prevBlendDstA);
+            if (prevBlend) RenderSystem.enableBlend(); else RenderSystem.disableBlend();
+            if (prevDepth) RenderSystem.enableDepthTest(); else RenderSystem.disableDepthTest();
+            if (prevCull) RenderSystem.enableCull(); else RenderSystem.disableCull();
+            if (prevScissor) RenderSystem.enableScissor(sx, sy, sw, sh);
+            else RenderSystem.disableScissor();
+            RenderSystem.colorMask(red, green, blue, alpha);
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevReadFbo);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+            RenderSystem.viewport(vx, vy, vw, vh);
         }
     }
 
@@ -600,17 +667,18 @@ public final class GpuHudCache {
         }
     }
 
-    private static int computeFingerprint(Minecraft mc) {
+    private static int computeFingerprint(Minecraft mc, int selected, long now) {
         LocalPlayer p = mc.player;
         if (p == null) return 0;
 
         int h = 17;
-        h = 31 * h + p.getInventory().selected;
+        h = 31 * h + selected;
         h = 31 * h + Float.floatToRawIntBits(p.getHealth());
         h = 31 * h + Float.floatToRawIntBits(p.getAbsorptionAmount());
         h = 31 * h + p.getArmorValue();
-        h = 31 * h + p.getFoodData().getFoodLevel();
-        h = 31 * h + Float.floatToRawIntBits(p.getFoodData().getSaturationLevel());
+        var food = p.getFoodData();
+        h = 31 * h + food.getFoodLevel();
+        h = 31 * h + Float.floatToRawIntBits(food.getSaturationLevel());
         h = 31 * h + p.experienceLevel;
         h = 31 * h + Float.floatToRawIntBits(p.experienceProgress);
         h = 31 * h + p.getAirSupply();
@@ -628,8 +696,12 @@ public final class GpuHudCache {
             h = 31 * h + (eff.getDuration() >> 4);
             h = 31 * h + eff.getAmplifier();
         }
-        h = 31 * h + itemHash(p.getMainHandItem());
-        h = 31 * h + itemHash(p.getOffhandItem());
+        var inventory = p.getInventory();
+        for (int i = 0; i < HOTBAR.length; i++) {
+            ItemStack stack = i == selected ? p.getMainHandItem() : inventory.getItem(i);
+            h = 31 * h + HOTBAR[i].hash(stack, now);
+        }
+        h = 31 * h + OFFHAND.hash(p.getOffhandItem(), now);
         h = 31 * h + hitResultHash(mc.hitResult);
         h = 31 * h + RenderPulseProfiler.getSnapshotVersion();
         h = 31 * h + mc.options.getCameraType().ordinal();
@@ -639,36 +711,75 @@ public final class GpuHudCache {
             h = 31 * h + gha.renderpulse$getOverlayMessageTime();
             h = 31 * h + gha.renderpulse$getTitleTime();
             h = 31 * h + gha.renderpulse$getToolHighlightTimer();
-            if (mc.gui.getBossOverlay() != null) {
-                Map<?, ?> bosses = ((BossOverlayAccessor) mc.gui.getBossOverlay()).renderpulse$getEvents();
+            var overlay = mc.gui.getBossOverlay();
+            if (overlay != null) {
+                Map<?, ?> bosses = ((BossOverlayAccessor) overlay).renderpulse$getEvents();
                 if (bosses != null && !bosses.isEmpty()) {
                     h = 31 * h + bosses.size();
-                    for (Object ev : bosses.values()) {
+                    for (Map.Entry<?, ?> entry : bosses.entrySet()) {
+                        h = 31 * h + (entry.getKey() != null ? entry.getKey().hashCode() : 0);
+                        Object ev = entry.getValue();
                         if (ev instanceof BossEvent be) {
                             h = 31 * h + Float.floatToRawIntBits(be.getProgress());
+                            h = 31 * h + be.getName().hashCode();
+                            h = 31 * h + be.getColor().ordinal();
+                            h = 31 * h + be.getOverlay().ordinal();
                         }
                     }
                 }
             }
-            if (mc.gui.getChat() != null) {
-                List<?> lines = ((ChatComponentAccessor) mc.gui.getChat()).renderpulse$getTrimmedMessages();
-                int size = lines != null ? lines.size() : 0;
-                h = 31 * h + size;
-                if (size > 0) {
-                    h = 31 * h + System.identityHashCode(lines.get(0));
-                }
+            var chat = mc.gui.getChat();
+            if (chat != null) {
+                List<?> lines = ((ChatComponentAccessor) chat).renderpulse$getTrimmedMessages();
+                h = 31 * h + chatFingerprint(lines, now);
             }
         }
         return h;
     }
 
-    private static int itemHash(ItemStack stack) {
-        if (stack.isEmpty()) return 0;
-        int h = System.identityHashCode(stack.getItem());
-        h = 31 * h + stack.getCount();
-        h = 31 * h + stack.getDamageValue();
-        h = 31 * h + stack.getComponentsPatch().hashCode();
-        return h;
+    private static int chatFingerprint(List<?> lines, long now) {
+        int size = lines != null ? lines.size() : 0;
+        if (lines != lastChatLines || size != lastChatSize || lastChatHashNs == Long.MIN_VALUE
+                || now - lastChatHashNs >= CONTENT_SAMPLE_NS) {
+            int content = 1;
+            if (lines != null) {
+                for (Object line : lines) {
+                    content = 31 * content + (line != null ? line.toString().hashCode() : 0);
+                }
+            }
+            lastChatLines = lines;
+            lastChatSize = size;
+            lastChatContentHash = content;
+            lastChatHashNs = now;
+        }
+        return 31 * size + lastChatContentHash;
+    }
+
+    // Only materialize the component patch on change or to catch in-place edits.
+    private static final class ItemFingerprint {
+        private ItemStack lastStack;
+        private int lastBase, content;
+        private long sampledAt;
+
+        int hash(ItemStack stack, long now) {
+            if (stack.isEmpty()) {
+                clear();
+                return 0;
+            }
+            int base = 31 * System.identityHashCode(stack.getItem()) + stack.getCount();
+            base = 31 * base + stack.getDamageValue();
+            if (stack != lastStack || base != lastBase || now - sampledAt >= CONTENT_SAMPLE_NS) {
+                content = stack.getComponentsPatch().hashCode();
+                lastStack = stack;
+                lastBase = base;
+                sampledAt = now;
+            }
+            return 31 * base + content;
+        }
+
+        void clear() {
+            lastStack = null;
+        }
     }
 
     private static int hitResultHash(HitResult hit) {

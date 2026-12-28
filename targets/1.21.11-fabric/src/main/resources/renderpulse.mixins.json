@@ -8,6 +8,7 @@
     "BlockEntityRenderDispatcherMixin",
     "EntityRenderDispatcherMixin",
     "EntityRendererAccessor",
+    "GameRendererFrameBoundaryMixin",
     "GameRendererUpscaleMixin",
     "GameRendererUpscaleTailMixin",
     "LevelRendererChunkMixin",

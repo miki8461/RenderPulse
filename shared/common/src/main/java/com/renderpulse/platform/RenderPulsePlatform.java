@@ -15,74 +15,97 @@ public final class RenderPulsePlatform {
     public static final String VERSION = "3.1.5";
     public static final Logger LOGGER = LogUtils.getLogger();
 
-    private static String loaderName = "unknown";
-    private static String mcVersion = "unknown";
-    private static Path gameDir = Path.of(".");
-    private static Predicate<String> modLoadedCheck = id -> false;
-    private static Runnable saveConfigHook = () -> {};
-    private static volatile boolean externalHudCacheChecked = false;
-    private static String externalHudCacheMod = null;
-    private static volatile boolean externalUpscalerChecked = false;
-    private static String externalUpscalerMod = null;
-    private static volatile boolean externalParticleRendererChecked = false;
-    private static String externalParticleRendererMod = null;
-    private static volatile boolean physicsSubworldChecked = false;
-    private static String physicsSubworldMod = null;
-    private static volatile boolean vulkanModChecked = false;
-    private static boolean vulkanModPresent = false;
-    private static volatile boolean vivecraftChecked = false;
-    private static boolean vivecraftPresent = false;
-    private static volatile boolean immersivePortalsChecked = false;
-    private static boolean immersivePortalsPresent = false;
+    // Publish a new generation on init so a lookup already in flight cannot repopulate a reset cache.
+    private static volatile State state = new State("unknown", "unknown", Path.of("."), id -> false, () -> {});
+
+    private static final class State {
+        final String loaderName;
+        final String mcVersion;
+        final Path gameDir;
+        final Predicate<String> modLoadedCheck;
+        final Runnable saveConfigHook;
+        final ModProbe hud = new ModProbe("gnetum", "exordium");
+        final ModProbe upscaler = new ModProbe("ggtu", "resolutioncontrol", "resolutioncontrolplus", "rescontrol");
+        final ModProbe particles = new ModProbe("flerovium", "ruokmod", "ruok");
+        final ModProbe physics = new ModProbe("aeronautics", "create_aeronautics", "aeronautics_bundled",
+                "simulated", "sable", "offroad", "landlord");
+        final ModProbe vulkan = new ModProbe("vulkanmod");
+        final ModProbe vivecraft = new ModProbe("vivecraft");
+        final ModProbe portals = new ModProbe("imm_ptl_core", "immersive_portals");
+
+        State(String loader, String mcVer, Path dir, Predicate<String> modCheck, Runnable saveHook) {
+            loaderName = loader;
+            mcVersion = mcVer;
+            gameDir = dir;
+            modLoadedCheck = modCheck;
+            saveConfigHook = saveHook;
+        }
+
+        boolean isModLoaded(String modId) {
+            try {
+                return modLoadedCheck.test(modId);
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        private final class ModProbe {
+            private final String[] candidates;
+            // A single publication represents both the checked flag and the result. Empty means absent.
+            private volatile String result;
+
+            ModProbe(String... candidates) {
+                this.candidates = candidates;
+            }
+
+            String get() {
+                String found = result;
+                if (found == null) {
+                    found = "";
+                    for (String id : candidates) {
+                        if (isModLoaded(id)) {
+                            found = id;
+                            break;
+                        }
+                    }
+                    result = found;
+                }
+                return found.isEmpty() ? null : found;
+            }
+        }
+    }
 
     private RenderPulsePlatform() {}
 
-    public static void init(
+    public static synchronized void init(
             String loader,
             String mcVer,
             Path dir,
             Predicate<String> modCheck,
             Runnable saveHook
     ) {
-        if (loader != null) loaderName = loader;
-        if (mcVer != null) mcVersion = mcVer;
-        if (dir != null) gameDir = dir;
-        if (modCheck != null) modLoadedCheck = modCheck;
-        if (saveHook != null) saveConfigHook = saveHook;
-        externalHudCacheChecked = false;
-        externalHudCacheMod = null;
-        externalUpscalerChecked = false;
-        externalUpscalerMod = null;
-        externalParticleRendererChecked = false;
-        externalParticleRendererMod = null;
-        physicsSubworldChecked = false;
-        physicsSubworldMod = null;
-        vulkanModChecked = false;
-        vulkanModPresent = false;
-        vivecraftChecked = false;
-        vivecraftPresent = false;
-        immersivePortalsChecked = false;
-        immersivePortalsPresent = false;
+        State previous = state;
+        state = new State(loader != null ? loader : previous.loaderName,
+                mcVer != null ? mcVer : previous.mcVersion,
+                dir != null ? dir : previous.gameDir,
+                modCheck != null ? modCheck : previous.modLoadedCheck,
+                saveHook != null ? saveHook : previous.saveConfigHook);
     }
 
     public static String getLoaderName() {
-        return loaderName;
+        return state.loaderName;
     }
 
     public static String getMcVersion() {
-        return mcVersion;
+        return state.mcVersion;
     }
 
     public static Path getGameDir() {
-        return gameDir;
+        return state.gameDir;
     }
 
     public static boolean isModLoaded(String modId) {
-        try {
-            return modLoadedCheck.test(modId);
-        } catch (Throwable t) {
-            return false;
-        }
+        return state.isModLoaded(modId);
     }
 
     /**
@@ -90,17 +113,7 @@ public final class RenderPulsePlatform {
      * yields its own offscreen GPU HUD Cache automatically instead of fighting over Gui.render.
      */
     public static String getExternalHudCacheMod() {
-        if (!externalHudCacheChecked) {
-            if (isModLoaded("gnetum")) {
-                externalHudCacheMod = "gnetum";
-            } else if (isModLoaded("exordium")) {
-                externalHudCacheMod = "exordium";
-            } else {
-                externalHudCacheMod = null;
-            }
-            externalHudCacheChecked = true;
-        }
-        return externalHudCacheMod;
+        return state.hud.get();
     }
 
     /**
@@ -108,21 +121,7 @@ public final class RenderPulsePlatform {
      * so RenderPulse yields its own 3D FSR 1.0 upscaler automatically instead of fighting over the main FBO.
      */
     public static String getExternalUpscalerMod() {
-        if (!externalUpscalerChecked) {
-            if (isModLoaded("ggtu")) {
-                externalUpscalerMod = "ggtu";
-            } else if (isModLoaded("resolutioncontrol")) {
-                externalUpscalerMod = "resolutioncontrol";
-            } else if (isModLoaded("resolutioncontrolplus")) {
-                externalUpscalerMod = "resolutioncontrolplus";
-            } else if (isModLoaded("rescontrol")) {
-                externalUpscalerMod = "rescontrol";
-            } else {
-                externalUpscalerMod = null;
-            }
-            externalUpscalerChecked = true;
-        }
-        return externalUpscalerMod;
+        return state.upscaler.get();
     }
 
     /**
@@ -130,33 +129,21 @@ public final class RenderPulsePlatform {
      * All OpenGL-direct RenderPulse passes must stay disabled under VulkanMod.
      */
     public static boolean isVulkanModPresent() {
-        if (!vulkanModChecked) {
-            vulkanModPresent = isModLoaded("vulkanmod");
-            vulkanModChecked = true;
-        }
-        return vulkanModPresent;
+        return state.vulkan.get() != null;
     }
 
     /**
      * Detects Vivecraft VR, which runs multi-eye stereo renderLevel passes and custom FBO swaps.
      */
     public static boolean isVivecraftPresent() {
-        if (!vivecraftChecked) {
-            vivecraftPresent = isModLoaded("vivecraft");
-            vivecraftChecked = true;
-        }
-        return vivecraftPresent;
+        return state.vivecraft.get() != null;
     }
 
     /**
      * Detects Immersive Portals, which executes recursive nested renderLevel passes for portal views.
      */
     public static boolean isImmersivePortalsPresent() {
-        if (!immersivePortalsChecked) {
-            immersivePortalsPresent = isModLoaded("imm_ptl_core") || isModLoaded("immersive_portals");
-            immersivePortalsChecked = true;
-        }
-        return immersivePortalsPresent;
+        return state.portals.get() != null;
     }
 
     /**
@@ -165,19 +152,7 @@ public final class RenderPulsePlatform {
      * particle mixins cleanly while keeping BER VBO Cache, Shadow Reuse, Hi-Z, and FSR active.
      */
     public static String getExternalParticleRendererMod() {
-        if (!externalParticleRendererChecked) {
-            if (isModLoaded("flerovium")) {
-                externalParticleRendererMod = "flerovium";
-            } else if (isModLoaded("ruokmod")) {
-                externalParticleRendererMod = "ruokmod";
-            } else if (isModLoaded("ruok")) {
-                externalParticleRendererMod = "ruok";
-            } else {
-                externalParticleRendererMod = null;
-            }
-            externalParticleRendererChecked = true;
-        }
-        return externalParticleRendererMod;
+        return state.particles.get();
     }
 
     /**
@@ -185,32 +160,12 @@ public final class RenderPulsePlatform {
      * sublevel chunks can share (0,0,0) coordinates with the main overworld.
      */
     public static String getPhysicsSubworldMod() {
-        if (!physicsSubworldChecked) {
-            if (isModLoaded("aeronautics")) {
-                physicsSubworldMod = "aeronautics";
-            } else if (isModLoaded("create_aeronautics")) {
-                physicsSubworldMod = "create_aeronautics";
-            } else if (isModLoaded("aeronautics_bundled")) {
-                physicsSubworldMod = "aeronautics_bundled";
-            } else if (isModLoaded("simulated")) {
-                physicsSubworldMod = "simulated";
-            } else if (isModLoaded("sable")) {
-                physicsSubworldMod = "sable";
-            } else if (isModLoaded("offroad")) {
-                physicsSubworldMod = "offroad";
-            } else if (isModLoaded("landlord")) {
-                physicsSubworldMod = "landlord";
-            } else {
-                physicsSubworldMod = null;
-            }
-            physicsSubworldChecked = true;
-        }
-        return physicsSubworldMod;
+        return state.physics.get();
     }
 
     public static void saveConfig() {
         try {
-            saveConfigHook.run();
+            state.saveConfigHook.run();
         } catch (Throwable t) {
             LOGGER.warn("Failed to persist RenderPulse config: {}", t.getMessage());
         }
