@@ -261,8 +261,14 @@ public final class InstancedBerRenderer {
     public static <T extends BlockEntity> boolean trySubmitInstanced(
             T be, BlockEntityRenderer<T> renderer, float partialTick, Camera camera
     ) {
+        return trySubmitInstanced(be, renderer, partialTick, camera, false);
+    }
+
+    public static <T extends BlockEntity> boolean trySubmitInstanced(
+            T be, BlockEntityRenderer<T> renderer, float partialTick, Camera camera, boolean mainWorldVerified
+    ) {
         if (!isInstancingActive()) return false;
-        if (BerCullingHelper.isNonMainWorldBlockEntity(be)) return false;
+        if (!mainWorldVerified && BerCullingHelper.isNonMainWorldBlockEntity(be)) return false;
         if (!isEligibleType(be.getType())) return false;
 
         // Dynamic state guards: fall back to vanilla during animations, custom CIT names, or custom skins
