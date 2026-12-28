@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.1.5] - 2026-12-28
+
+### Critical Crash Fix (Flerovium / VulkanMod) & MC 1.21.1 BER Hot-Path Optimization (All 8 Targets)
+- **Fixed `IllegalClassLoadError: ParticleAccessor` Crash with Flerovium & VulkanMod (`mc1192`, `mc1201`, `mc1211`, `mc12111` — All 8 Targets, Issue #8 / PR #10)**:
+  - When **Flerovium** (`externalParticleRendererPresent`) or **VulkanMod** (`vulkanModPresent`) was installed, `RenderPulseMixinPlugin#shouldApplyMixin` previously skipped `ParticleAccessor` while still applying `ParticleEngineMixin`, leaving `ParticleAccessor` non-loadable in `renderpulse.mixins.json` and crashing on the first spawned particle (`ParticleEngine#add`).
+  - Updated `RenderPulseMixinPlugin` across all 4 MC trees to keep the pure `@Accessor`/`@Invoker` interface `ParticleAccessor` always loadable (zero OpenGL calls or method hooks) and to cleanly skip `ParticleEngineMixin` when Flerovium is present (matching the RuOK guard).
+  - Reordered `ParticleEngineMixin#renderpulse$onAddParticle` across all 4 MC trees so `masterEnabled`, `enableParticleThinning`, and `getExternalParticleRendererMod()` short-circuit before `instanceof NoRenderParticle` / `instanceof ParticleAccessor`.
+  - Thanks to **@jiuduyang-Color** for the detailed crash report and bytecode diagnosis (`#8`)!
+- **Eliminated Redundant Main-World Checks & AABB Lookups on MC 1.21.1 BER Hot Path (`shared/mc1211` — `1.21.1` NeoForge / Forge / Fabric, PR #7)**:
+  - Deduplicated up to 5 repeated `BerCullingHelper.isNonMainWorldBlockEntity(...)` calls (plus the duplicate `lvl.getBlockEntity(pos)` check in `BerMeshCacheManager`) per BlockEntity per frame in `BlockEntityRenderDispatcherMixin#setupAndRender` via new `mainWorldVerified` overloads (preserving all existing public signatures).
+  - Reused the render bounding box (`AABB`) already computed during `BerCullingHelper.evaluateMainWorld(...)` for subsequent Hi-Z occlusion submission via a cleared zero-allocation 1-element `ThreadLocal<AABB[]>` slot.
+  - Thanks to **@rianfalltwilight-lab** for the clean performance PR (`#7`)!
+
 ## [3.1.4] - 2026-12-09
 
 ### RuOK (`ruokmod`) Particle Compatibility & Particle Mixin Hardening (All 8 Targets)
