@@ -324,12 +324,14 @@ public final class GpuParticleRenderer {
         int prevVbo = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
         int prevLight = RenderSystem.getShaderTexture(2);
         int prevActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
-        GlStateManager._activeTexture(GL13.GL_TEXTURE2);
+        int prevManagedTex = GlStateManager._getActiveTexture();
+        // A shader mod may have selected a raw unit behind the engine cache's back.
+        GL13.glActiveTexture(GL13.GL_TEXTURE2);
         int prevTex2 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
         int prevTex0 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
         int prevSampler0 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
-        GlStateManager._activeTexture(GL13.GL_TEXTURE1);
+        GL13.glActiveTexture(GL13.GL_TEXTURE1);
         int prevTex1 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
         int prevSampler1 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
         boolean prevCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
@@ -357,6 +359,7 @@ public final class GpuParticleRenderer {
         boolean lightLayerOn = false;
 
         try {
+            GlStateManager._activeTexture(GL13.GL_TEXTURE1); // Match the last raw selection before engine calls.
             BufferUploader.reset();
             GL33.glBindSampler(0, 0);
             GL33.glBindSampler(1, 0);
@@ -442,7 +445,11 @@ public final class GpuParticleRenderer {
             GlStateManager._bindTexture(prevTex1);
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             GlStateManager._bindTexture(prevTex0);
-            GlStateManager._activeTexture(prevActiveTex);
+            // Only vanilla's 12 managed slots belong in its cache. Restore external units via GL.
+            if (prevManagedTex >= GL13.GL_TEXTURE0 && prevManagedTex <= GL13.GL_TEXTURE11) {
+                GlStateManager._activeTexture(prevManagedTex);
+            }
+            if (prevActiveTex != GlStateManager._getActiveTexture()) GL13.glActiveTexture(prevActiveTex);
             BufferUploader.reset();
             GlStateManager._glBindVertexArray(prevVao);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, prevVbo);

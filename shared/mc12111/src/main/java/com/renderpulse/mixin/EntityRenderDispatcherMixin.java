@@ -122,8 +122,6 @@ public abstract class EntityRenderDispatcherMixin {
         }
 
         if (!shadowPass && DenseEntityOptimizer.shouldThinDenseEntity(entity, distSq)) {
-            RenderPulseProfiler.recordDenseEntityThinned();
-            RenderPulseProfiler.recordEntityCulled();
             cir.setReturnValue(false);
             return;
         }

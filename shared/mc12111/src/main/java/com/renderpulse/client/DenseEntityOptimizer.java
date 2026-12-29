@@ -1,7 +1,7 @@
 package com.renderpulse.client;
 
 import com.renderpulse.config.RenderPulseConfigData;
-import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import it.unimi.dsi.fastutil.ints.Int2ByteOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -23,8 +23,8 @@ public final class DenseEntityOptimizer {
     private static final Long2IntOpenHashMap DROP_CELL_COUNTS = new Long2IntOpenHashMap();
     private static final Long2IntOpenHashMap XP_CELL_COUNTS = new Long2IntOpenHashMap();
     private static final Long2IntOpenHashMap MOB_CELL_COUNTS = new Long2IntOpenHashMap();
-    /** Entity ids already judged in the primary pass this frame. */
-    private static final IntOpenHashSet SEEN_ENTITY_IDS = new IntOpenHashSet();
+    private static final byte UNSEEN = 0, KEPT = 1, THINNED = 2;
+    private static final Int2ByteOpenHashMap FRAME_DECISIONS = new Int2ByteOpenHashMap();
 
     private static boolean cachedEnabled = true;
     private static int cachedMaxDrops = 3;
@@ -42,7 +42,7 @@ public final class DenseEntityOptimizer {
         DROP_CELL_COUNTS.clear();
         XP_CELL_COUNTS.clear();
         MOB_CELL_COUNTS.clear();
-        SEEN_ENTITY_IDS.clear();
+        FRAME_DECISIONS.clear();
 
         cachedEnabled = RenderPulseConfigData.masterEnabled
                 && RenderPulseConfigData.enableDenseEntityOptimization;
@@ -61,15 +61,22 @@ public final class DenseEntityOptimizer {
             return false;
         }
 
-        // shouldRender can be called more than once for outlines/layers.  Only the
-        // first primary-pass judgment participates in cell budgeting; never let a
-        // later pass turn an already-rendered entity into a different decision.
+        // Outlines/layers reuse either decision without spending budget or counting a cull twice.
         int entityId = entity.getId();
-        if (SEEN_ENTITY_IDS.contains(entityId)) {
-            return false;
+        byte decision = FRAME_DECISIONS.get(entityId);
+        if (decision != UNSEEN) {
+            return decision == THINNED;
         }
-        SEEN_ENTITY_IDS.add(entityId);
+        boolean thin = shouldThinFirstPass(entity, distSq);
+        FRAME_DECISIONS.put(entityId, thin ? THINNED : KEPT);
+        if (thin) {
+            RenderPulseProfiler.recordDenseEntityThinned();
+            RenderPulseProfiler.recordEntityCulled();
+        }
+        return thin;
+    }
 
+    private static boolean shouldThinFirstPass(Entity entity, double distSq) {
         // Keep the near field intact: dense deduplication is only for distant,
         // overlapping detail where hiding one instance is not perceptible.
         if (distSq <= 9.0) {

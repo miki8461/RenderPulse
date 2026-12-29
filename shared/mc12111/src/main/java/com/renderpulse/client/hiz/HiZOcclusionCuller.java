@@ -552,10 +552,10 @@ public final class HiZOcclusionCuller {
 
     public static void onAfterOpaqueAndEntities() {
         acceptingSubmissions = false;
-        if (!writeSlotReady || curCount <= 0 || GL_BACKEND.unsupportedOrFailed || !isActive()) {
-            writeSlotReady = false;
-            return;
-        }
+        if (!writeSlotReady) return;
+        // Consume once, even if depth lookup or pyramid construction fails. Only a fence advances the slot.
+        writeSlotReady = false;
+        if (curCount <= 0 || GL_BACKEND.unsupportedOrFailed || !isActive()) return;
 
         Minecraft mc = Minecraft.getInstance();
         RenderTarget activeMain = mc.getMainRenderTarget();
@@ -604,11 +604,7 @@ public final class HiZOcclusionCuller {
             SLOT_LOOK_Z[writeSlot] = frameLookZ;
             FENCES[writeSlot] = fence;
             writeSlot = (writeSlot + 1) % SLOTS;
-            writeSlotReady = false;
         }
-        // A frame may submit at most once; a failed backend dispatch must not be retried
-        // with the same AABB batch on a later callback.
-        writeSlotReady = false;
     }
 
     public static void invalidateDepthCache() {
@@ -626,6 +622,7 @@ public final class HiZOcclusionCuller {
 
     public static void destroyResources() {
         acceptingSubmissions = false;
+        writeSlotReady = false;
         allowOcclusionThisFrame = false;
         allowNearChunkOcclusionThisFrame = false;
         allowChunkOcclusionThisFrame = false;

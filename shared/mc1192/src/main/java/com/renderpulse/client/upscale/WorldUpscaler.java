@@ -12,7 +12,6 @@ import com.renderpulse.client.hiz.HiZOcclusionCuller;
 import com.renderpulse.config.RenderPulseConfigData;
 import net.minecraft.client.GraphicsStatus;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.ShaderInstance;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
@@ -305,16 +304,15 @@ public final class WorldUpscaler {
         }
 
         boolean restoreSrgb = GL11.glIsEnabled(GL30.GL_FRAMEBUFFER_SRGB);
-        int prevActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
-        GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-        int prevTex0 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
+        int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
+        // Keep this pass's temporary bindings out of the engine cache, including external high units.
+        int prevActiveTex = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        int prevTex0 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         int prevSampler0 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
         try {
             BufferUploader.reset();
-            ShaderInstance prevShader = RenderSystem.getShader();
-            if (prevShader != null) {
-                prevShader.clear();
-            }
+            // Do not clear the vanilla shader: that would unbind its other samplers.
             if (restoreSrgb) {
                 GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB);
             }
@@ -327,8 +325,8 @@ public final class WorldUpscaler {
 
             GL33.glBindSampler(0, 0);
             int srcTex = src.getColorTextureId();
-            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-            GlStateManager._bindTexture(srcTex);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, srcTex);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
@@ -348,7 +346,8 @@ public final class WorldUpscaler {
                 GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
 
                 dst.bindWrite(true);
-                GlStateManager._bindTexture(easuTarget.getColorTextureId());
+                GL13.glActiveTexture(GL13.GL_TEXTURE0);
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, easuTarget.getColorTextureId());
                 GlStateManager._glUseProgram(rcasProgram);
                 GL20.glUniform1i(uRcasSrcTex, 0);
                 GL20.glUniform2i(uRcasTexSize, dst.width, dst.height);
@@ -384,11 +383,11 @@ public final class WorldUpscaler {
                 GL11.glEnable(GL30.GL_FRAMEBUFFER_SRGB);
             }
             GL33.glBindSampler(0, prevSampler0);
-            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-            GlStateManager._bindTexture(prevTex0);
-            GlStateManager._activeTexture(prevActiveTex);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex0);
+            GL13.glActiveTexture(prevActiveTex);
             GlStateManager._glBindVertexArray(0);
-            GlStateManager._glUseProgram(0);
+            GlStateManager._glUseProgram(prevProgram);
             RenderSystem.defaultBlendFunc();
             RenderSystem.depthMask(true);
             RenderSystem.enableDepthTest();

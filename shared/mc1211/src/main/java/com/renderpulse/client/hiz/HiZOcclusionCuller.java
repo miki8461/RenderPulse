@@ -597,7 +597,36 @@ public final class HiZOcclusionCuller {
                 && (access == GL15.GL_READ_ONLY || access == GL15.GL_WRITE_ONLY || access == GL15.GL_READ_WRITE);
     }
 
-    private static boolean buildHiZPyramid(int depthTexId, int depthW, int depthH) {
+    // Raw texture operations only: a shader pack's active unit may be outside Mojang's cache.
+    private static final class TextureUnit0 implements AutoCloseable {
+        private final int active = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+        private final int binding;
+
+        TextureUnit0() {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            try {
+                binding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+            } catch (Throwable t) {
+                GL13.glActiveTexture(active);
+                throw t;
+            }
+        }
+
+        void bind(int texture) {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
+        }
+
+        @Override public void close() {
+            try {
+                bind(binding);
+            } finally {
+                GL13.glActiveTexture(active);
+            }
+        }
+    }
+
+    private static boolean buildHiZPyramid(int depthTexId, int depthW, int depthH, TextureUnit0 unit) {
         // MIP0_COMP caps each source tile to 16x16 samples.  Above 16x the
         // fixed 512px pyramid that cap would miss farther depth and cease to
         // be conservative, so yield Hi-Z for this unusual resolution.
@@ -605,9 +634,6 @@ public final class HiZOcclusionCuller {
             return false;
         }
         int prevProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
-        int prevActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
-        GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-        int prevTex0 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
         int prevSampler0 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
         int prevCmpMode = GL11.GL_NONE;
         int prevDsMode = GL11.GL_DEPTH_COMPONENT;
@@ -635,8 +661,7 @@ public final class HiZOcclusionCuller {
             BufferUploader.reset();
             GL33.glBindSampler(0, 0);
             GlStateManager._glUseProgram(mip0Prog);
-            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-            GlStateManager._bindTexture(depthTexId);
+            unit.bind(depthTexId);
             prevCmpMode = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL14.GL_TEXTURE_COMPARE_MODE);
             if (prevCmpMode != GL11.GL_NONE) {
                 GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL14.GL_TEXTURE_COMPARE_MODE, GL11.GL_NONE);
@@ -674,8 +699,7 @@ public final class HiZOcclusionCuller {
             return false;
         } finally {
             if (prevCmpMode != GL11.GL_NONE || prevDsMode != GL11.GL_DEPTH_COMPONENT) {
-                GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-                GlStateManager._bindTexture(depthTexId);
+                unit.bind(depthTexId);
                 if (prevCmpMode != GL11.GL_NONE) {
                     GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL14.GL_TEXTURE_COMPARE_MODE, prevCmpMode);
                 }
@@ -694,9 +718,6 @@ public final class HiZOcclusionCuller {
                 GL42.glBindImageTexture(1, 0, 0, false, 0, GL15.GL_READ_ONLY, GL30.GL_R32F);
             }
             GL33.glBindSampler(0, prevSampler0);
-            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-            GlStateManager._bindTexture(prevTex0);
-            GlStateManager._activeTexture(prevActiveTex);
             GlStateManager._glUseProgram(prevProgram);
             BufferUploader.reset();
         }
@@ -704,10 +725,10 @@ public final class HiZOcclusionCuller {
 
     public static void onAfterBlockEntities() {
         acceptingSubmissions = false;
-        if (!writeSlotReady || curCount <= 0 || unsupportedOrFailed || !isActive()) {
-            writeSlotReady = false;
-            return;
-        }
+        if (!writeSlotReady) return;
+        // Consume once, even if depth lookup or pyramid construction fails. Only a fence advances the slot.
+        writeSlotReady = false;
+        if (curCount <= 0 || unsupportedOrFailed || !isActive()) return;
 
         Minecraft mc = Minecraft.getInstance();
         RenderTarget activeMain = mc.getMainRenderTarget();
@@ -725,14 +746,11 @@ public final class HiZOcclusionCuller {
             int depthTexId = 0;
             int depthW = 0;
             int depthH = 0;
-            int probeActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
-            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-            int probeTex0 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
-            try {
+            try (TextureUnit0 unit = new TextureUnit0()) {
                 if (curFbo != 0) {
                     depthTexId = queryBoundDepthTexture(curFbo);
                     if (depthTexId > 0) {
-                        GlStateManager._bindTexture(depthTexId);
+                        unit.bind(depthTexId);
                         depthW = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
                         depthH = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);
                     }
@@ -740,17 +758,13 @@ public final class HiZOcclusionCuller {
 
                 if (depthTexId <= 0 || depthW <= 0 || depthH <= 0) {
                     RenderTarget main = mc.getMainRenderTarget();
-                    if (main == null || main.width <= 0 || main.height <= 0 || main.getDepthTextureId() == 0) {
+                    if (main == null || main.width <= 0 || main.height <= 0 || main.getDepthTextureId() <= 0) {
                         return;
                     }
                     depthTexId = main.getDepthTextureId();
                     depthW = main.width;
                     depthH = main.height;
                 }
-            } finally {
-                GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-                GlStateManager._bindTexture(probeTex0);
-                GlStateManager._activeTexture(probeActiveTex);
             }
 
             cachedDepthTexId = depthTexId;
@@ -765,9 +779,13 @@ public final class HiZOcclusionCuller {
             depthVerifyCountdown = 120;
         }
 
-        if (!buildHiZPyramid(cachedDepthTexId, cachedDepthW, cachedDepthH)) {
-            return;
+        try (TextureUnit0 unit = new TextureUnit0()) {
+            if (!buildHiZPyramid(cachedDepthTexId, cachedDepthW, cachedDepthH, unit)) return;
+            dispatchOcclusion(shaderNow, unit);
         }
+    }
+
+    private static void dispatchOcclusion(boolean shaderNow, TextureUnit0 unit) {
         pyramidReady = true;
         if (!loggedFirstBuild) {
             loggedFirstBuild = true;
@@ -776,9 +794,6 @@ public final class HiZOcclusionCuller {
         }
 
         int prevProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
-        int prevActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
-        GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-        int prevTex0 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
         int prevSampler0 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
         int prevSsboGeneric = GlStateManager._getInteger(GL43.GL_SHADER_STORAGE_BUFFER_BINDING);
         int prevSsbo0 = GL30.glGetIntegeri(GL43.GL_SHADER_STORAGE_BUFFER_BINDING, 0);
@@ -791,8 +806,7 @@ public final class HiZOcclusionCuller {
             BufferUploader.reset();
             GL33.glBindSampler(0, 0);
             GlStateManager._glUseProgram(occProg);
-            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-            GlStateManager._bindTexture(hizTex);
+            unit.bind(hizTex);
             GL20.glUniform1i(uOccHizTex, 0);
 
             MAT_BUF.clear();
@@ -829,11 +843,9 @@ public final class HiZOcclusionCuller {
             SLOT_LOOK_Z[writeSlot] = frameLookZ;
             FENCES[writeSlot] = fence;
             writeSlot = (writeSlot + 1) % SLOTS;
-            writeSlotReady = false;
         } catch (Throwable t) {
             RenderPulsePlatform.LOGGER.error("Hi-Z occlusion compute dispatch failed; disabling Hi-Z culling.", t);
             unsupportedOrFailed = true;
-            writeSlotReady = false;
         } finally {
             if (prevSsbo0 != 0 && prevSsbo0Size > 0L) {
                 GL30.glBindBufferRange(GL43.GL_SHADER_STORAGE_BUFFER, 0, prevSsbo0, prevSsbo0Start, prevSsbo0Size);
@@ -847,9 +859,6 @@ public final class HiZOcclusionCuller {
             }
             GL15.glBindBuffer(GL43.GL_SHADER_STORAGE_BUFFER, prevSsboGeneric);
             GL33.glBindSampler(0, prevSampler0);
-            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-            GlStateManager._bindTexture(prevTex0);
-            GlStateManager._activeTexture(prevActiveTex);
             GlStateManager._glUseProgram(prevProgram);
             BufferUploader.reset();
         }
@@ -864,11 +873,8 @@ public final class HiZOcclusionCuller {
             unsupportedOrFailed = true;
             return false;
         }
-        int prevActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
-        GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-        int prevTex0 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
         int prevSsboGeneric = GlStateManager._getInteger(GL43.GL_SHADER_STORAGE_BUFFER_BINDING);
-        try {
+        try (TextureUnit0 unit = new TextureUnit0()) {
 
             mip0Prog = compileComputeProgram(HiZShaders.MIP0_COMP);
             downsampleProg = compileComputeProgram(HiZShaders.DOWNSAMPLE_COMP);
@@ -889,8 +895,7 @@ public final class HiZOcclusionCuller {
             uOccMetaOutIdx = GL20.glGetUniformLocation(occProg, "uMetaOutIdx");
 
             hizTex = GL11.glGenTextures();
-            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-            GlStateManager._bindTexture(hizTex);
+            unit.bind(hizTex);
             GL42.glTexStorage2D(GL11.GL_TEXTURE_2D, HIZ_MIPS, GL30.GL_R32F, HIZ_SIZE, HIZ_SIZE);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST_MIPMAP_NEAREST);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
@@ -928,9 +933,6 @@ public final class HiZOcclusionCuller {
             return false;
         } finally {
             GL15.glBindBuffer(GL43.GL_SHADER_STORAGE_BUFFER, prevSsboGeneric);
-            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-            GlStateManager._bindTexture(prevTex0);
-            GlStateManager._activeTexture(prevActiveTex);
         }
     }
 
@@ -955,6 +957,7 @@ public final class HiZOcclusionCuller {
 
     public static void destroyResources() {
         acceptingSubmissions = false;
+        writeSlotReady = false;
         pyramidReady = false;
         allowOcclusionThisFrame = false;
         allowNearChunkOcclusionThisFrame = false;

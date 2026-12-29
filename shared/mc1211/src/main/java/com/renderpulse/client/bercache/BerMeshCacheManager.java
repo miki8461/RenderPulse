@@ -50,7 +50,6 @@ import org.joml.Matrix4f;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -135,7 +134,7 @@ public final class BerMeshCacheManager {
     private static final java.util.IdentityHashMap<net.minecraft.world.level.block.entity.BlockEntityType<?>, Boolean> DYNAMIC_ECOSYSTEM_CACHE = new java.util.IdentityHashMap<>();
     private static final List<CachedBerSection> FRAME_ACTIVE_SECTIONS = new ArrayList<>();
     private static final List<CachedBerSection> TEMP_ACTIVE_SECTIONS = new ArrayList<>(64);
-    private static final LinkedHashMap<RenderType, List<CachedBerSection>> DRAW_BUCKETS = new LinkedHashMap<>();
+    private static final BerBuckets<RenderType, CachedBerSection> DRAW_BUCKETS = new BerBuckets<>();
     private static final PoseStack CAPTURE_POSE = new PoseStack();
 
     private static long currentFrame = 0L;
@@ -519,9 +518,16 @@ public final class BerMeshCacheManager {
     }
 
     static BerGlState saveGlState(boolean shadow) {
-        return new BerGlState() {
+        return new BerGlState(shadow, GlStateManager._getActiveTexture()) {
             final ShaderInstance shader = RenderSystem.getShader();
-            final int[] slots = {RenderSystem.getShaderTexture(0), RenderSystem.getShaderTexture(1), RenderSystem.getShaderTexture(2)};
+            final int[] slots = new int[ENGINE_UNITS];
+
+            {
+                for (int i = 0; i < slots.length; i++) slots[i] = RenderSystem.getShaderTexture(i);
+                // Do not let a cached no-op bind into a shader pack's high unit.
+                GlStateManager._activeTexture(engineUnit);
+                org.lwjgl.opengl.GL13.glActiveTexture(engineUnit);
+            }
 
             @Override void restoreEngineState(boolean programChanged, boolean bindingsChanged) {
                 try {
@@ -530,23 +536,32 @@ public final class BerMeshCacheManager {
                 } finally {
                     if (shadow || bindingsChanged) BufferUploader.reset();
                     if (RenderSystem.getShader() != shader) RenderSystem.setShader(() -> shader);
-                    // A raw GL renderer may have changed the active unit behind Mojang's cache.
-                    org.lwjgl.opengl.GL13.glActiveTexture(unit(0));
+                    RenderSystem.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+                    RenderSystem.depthFunc(depthFunc);
+                    RenderSystem.depthMask(depthMask);
+                    if (depth) RenderSystem.enableDepthTest(); else RenderSystem.disableDepthTest();
+                    if (cull) RenderSystem.enableCull(); else RenderSystem.disableCull();
+                }
+            }
+
+            @Override void restoreEngineTextures() {
+                try {
                     for (int i = 0; i < slots.length; i++) {
                         RenderSystem.setShaderTexture(i, slots[i]);
                         GlStateManager._activeTexture(unit(i));
                         GlStateManager._bindTexture(textures[i]);
                     }
-                    GlStateManager._activeTexture(active);
-                    RenderSystem.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-                    RenderSystem.depthFunc(depthFunc);
-                    RenderSystem.depthMask(depthMask);
-                    RenderSystem.blendFuncSeparate(srcRgb, dstRgb, srcA, dstA);
-                    if (blend) RenderSystem.enableBlend(); else RenderSystem.disableBlend();
-                    if (depth) RenderSystem.enableDepthTest(); else RenderSystem.disableDepthTest();
-                    if (cull) RenderSystem.enableCull(); else RenderSystem.disableCull();
-                    RenderSystem.colorMask(mask[0] != 0, mask[1] != 0, mask[2] != 0, mask[3] != 0);
+                } finally {
+                    GlStateManager._activeTexture(engineUnit);
                 }
+            }
+
+            @Override void restoreEngineBlend(boolean factors, boolean enabled, boolean writes) {
+                if (factors) RenderSystem.blendFuncSeparate(srcRgb, dstRgb, srcA, dstA);
+                if (enabled) {
+                    if (blend) RenderSystem.enableBlend(); else RenderSystem.disableBlend();
+                }
+                if (writes) RenderSystem.colorMask(mask[0] != 0, mask[1] != 0, mask[2] != 0, mask[3] != 0);
             }
         };
     }
@@ -701,15 +716,19 @@ public final class BerMeshCacheManager {
     }
 
     private static int drawPass(Camera cam, Matrix4f baseView, Matrix4f projMat, boolean transparentPass) {
-        Map<RenderType, List<CachedBerSection>> buckets = DRAW_BUCKETS;
-        for (List<CachedBerSection> list : buckets.values()) {
-            list.clear();
+        try (var scratch = DRAW_BUCKETS.acquire()) {
+            return drawBuckets(cam, baseView, projMat, transparentPass, scratch);
         }
+    }
+
+    private static int drawBuckets(Camera cam, Matrix4f baseView, Matrix4f projMat, boolean transparentPass,
+                                   BerBuckets<RenderType, CachedBerSection> scratch) {
+        Map<RenderType, List<CachedBerSection>> buckets = scratch.groups();
         for (int i = 0; i < FRAME_ACTIVE_SECTIONS.size(); i++) {
             CachedBerSection sec = FRAME_ACTIVE_SECTIONS.get(i);
             for (RenderType rt : sec.getCompiledVbos().keySet()) {
                 if (BerCaptureSource.isTransparentRenderType(rt) == transparentPass) {
-                    buckets.computeIfAbsent(rt, k -> new ArrayList<>()).add(sec);
+                    scratch.add(rt, sec);
                 }
             }
         }
@@ -718,7 +737,7 @@ public final class BerMeshCacheManager {
         }
 
         Vec3 camPos = cam.getPosition();
-                Matrix4f mv = new Matrix4f();
+        Matrix4f mv = new Matrix4f();
         int drawCalls = 0;
         int prevDrawFbo = GlStateManager._getInteger(org.lwjgl.opengl.GL30.GL_DRAW_FRAMEBUFFER_BINDING);
         int prevReadFbo = GlStateManager._getInteger(org.lwjgl.opengl.GL30.GL_READ_FRAMEBUFFER_BINDING);
@@ -732,11 +751,8 @@ public final class BerMeshCacheManager {
             for (Map.Entry<RenderType, List<CachedBerSection>> e : buckets.entrySet()) {
                 RenderType rt = e.getKey();
                 List<CachedBerSection> list = e.getValue();
-                if (list.isEmpty()) {
-                    continue;
-                }
-                rt.setupRenderState();
                 try {
+                    rt.setupRenderState();
                     ShaderInstance shader = RenderSystem.getShader();
                     if (shader != null) {
                         for (int i = 0; i < list.size(); i++) {
@@ -751,8 +767,11 @@ public final class BerMeshCacheManager {
                                     (float) (sec.originZ - camPos.z)
                             );
                             vbo.bind();
-                            vbo.drawWithShader(mv, projMat, shader);
-                            VertexBuffer.unbind();
+                            try {
+                                vbo.drawWithShader(mv, projMat, shader);
+                            } finally {
+                                VertexBuffer.unbind();
+                            }
                             drawCalls++;
                         }
                     }
@@ -860,10 +879,6 @@ public final class BerMeshCacheManager {
         FRAME_ACTIVE_SECTIONS.clear();
         FRAME_ACTIVE_BY_KEY.clear();
         TEMP_ACTIVE_SECTIONS.clear();
-        for (List<CachedBerSection> bucket : DRAW_BUCKETS.values()) {
-            bucket.clear();
-        }
-        DRAW_BUCKETS.clear();
         DYNAMIC_ECOSYSTEM_CACHE.clear();
         lastLevel = null;
         CAPTURE_SOURCE.destroyAll();
