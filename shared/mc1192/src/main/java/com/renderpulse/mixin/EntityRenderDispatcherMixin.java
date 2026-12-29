@@ -117,8 +117,6 @@ public abstract class EntityRenderDispatcherMixin {
 
         // Zero-distance dense cell deduplication for overlapping drops, XP orbs, and crammed mobs
         if (!shadowPass && DenseEntityOptimizer.shouldThinDenseEntity(entity, distSq)) {
-            RenderPulseProfiler.recordDenseEntityThinned();
-            RenderPulseProfiler.recordEntityCulled();
             cir.setReturnValue(false);
             return;
         }

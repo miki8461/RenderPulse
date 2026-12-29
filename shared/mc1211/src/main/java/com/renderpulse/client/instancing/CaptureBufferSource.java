@@ -17,7 +17,12 @@ import java.util.Map;
  */
 public final class CaptureBufferSource implements MultiBufferSource {
 
+    private static final int MAX_COLLECTORS = 12;
+    private static final int MAX_SUB_MESHES = 8;
+    private static final int MAX_VERTICES = 65_536;
+    private static final int MAX_EXPANDED_BYTES = 4 * 1024 * 1024;
     private final Map<ResourceLocation, VertexCollector> collectors = new LinkedHashMap<>();
+    private int vertexCount, expandedBytes;
     private boolean unsupported = false;
 
     private static final VertexConsumer NOOP_CONSUMER = new VertexConsumer() {
@@ -36,54 +41,79 @@ public final class CaptureBufferSource implements MultiBufferSource {
         }
         VertexFormat.Mode mode = renderType.mode();
         if (mode != VertexFormat.Mode.QUADS && mode != VertexFormat.Mode.TRIANGLES) {
-            unsupported = true;
-            return NOOP_CONSUMER;
+            return reject();
         }
-        String rtStr = renderType.toString();
-        if (rtStr.contains("translucent_transparency")
-                || rtStr.contains("additive_transparency")
-                || rtStr.contains("glint")
-                || rtStr.contains("no_texture")) {
-            unsupported = true;
-            return NOOP_CONSUMER;
+        if (renderType.isOutline() || renderType == RenderType.translucent()) return reject();
+        ResourceLocation tex;
+        if (renderType == RenderType.solid() || renderType == RenderType.cutout() || renderType == RenderType.cutoutMipped()) {
+            tex = net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS;
+        } else {
+            // No common texture accessor for arbitrary composite or shader-wrapped types.
+            String rtStr = renderType.toString();
+            if (rtStr.contains("translucent_transparency") || rtStr.contains("additive_transparency")
+                    || rtStr.contains("glint") || rtStr.contains("no_texture")) return reject();
+            tex = extractTexture(rtStr);
         }
-        ResourceLocation tex = extractTexture(rtStr);
         if (tex == null) {
-            unsupported = true;
-            return NOOP_CONSUMER;
+            return reject();
         }
         VertexCollector existing = collectors.get(tex);
         if (existing != null) {
             if (existing.mode != mode) {
-                unsupported = true;
-                return NOOP_CONSUMER;
+                return reject();
             }
             return existing;
         }
+        if (collectors.size() >= MAX_COLLECTORS) return reject();
         VertexCollector created = new VertexCollector(mode);
         collectors.put(tex, created);
         return created;
     }
 
-    public CapturedMesh buildMesh() {
-        if (unsupported) {
-            return null;
+    private VertexConsumer reject() {
+        unsupported = true;
+        for (VertexCollector vc : collectors.values()) {
+            vc.vertices.clear();
+            vc.hasPending = false;
         }
-        List<CapturedMesh.SubMesh> meshes = new ArrayList<>();
-        for (Map.Entry<ResourceLocation, VertexCollector> e : collectors.entrySet()) {
-            VertexCollector vc = e.getValue();
-            vc.flushPending();
-            float[] tris = vc.toTriangleArray();
-            int triVertCount = tris.length / CapturedMesh.FLOATS_PER_VERTEX;
-            if (triVertCount > 0) {
+        collectors.clear();
+        return NOOP_CONSUMER;
+    }
+
+    private boolean reserveVertex(VertexFormat.Mode mode) {
+        if (unsupported) return false; // A previously returned consumer may still be in use.
+        // A quad produces six output vertices from four input vertices.
+        int bytes = mode == VertexFormat.Mode.QUADS ? CapturedMesh.STRIDE_BYTES * 6 / 4 : CapturedMesh.STRIDE_BYTES;
+        if (vertexCount >= MAX_VERTICES || bytes > MAX_EXPANDED_BYTES - expandedBytes) {
+            reject();
+            return false;
+        }
+        vertexCount++;
+        expandedBytes += bytes;
+        return true;
+    }
+
+    public CapturedMesh buildMesh() {
+        if (unsupported) return null;
+        List<CapturedMesh.SubMesh> meshes = new ArrayList<>(MAX_SUB_MESHES);
+        CapturedMesh result = null;
+        try {
+            for (Map.Entry<ResourceLocation, VertexCollector> e : collectors.entrySet()) {
+                e.getValue().flushPending();
+                float[] tris = e.getValue().toTriangleArray();
+                int triVertCount = tris.length / CapturedMesh.FLOATS_PER_VERTEX;
+                if (triVertCount == 0) continue;
+                if (meshes.size() >= MAX_SUB_MESHES) {
+                    reject();
+                    return null;
+                }
                 meshes.add(new CapturedMesh.SubMesh(e.getKey(), tris, triVertCount));
             }
+            if (!meshes.isEmpty()) result = new CapturedMesh(meshes);
+            return result;
+        } finally {
+            if (result == null) for (CapturedMesh.SubMesh sm : meshes) sm.destroy();
         }
-        if (meshes.isEmpty() || meshes.size() > 8) {
-            for (CapturedMesh.SubMesh sm : meshes) sm.destroy();
-            return null;
-        }
-        return new CapturedMesh(meshes);
     }
 
     private static ResourceLocation extractTexture(String rtStr) {
@@ -112,7 +142,7 @@ public final class CaptureBufferSource implements MultiBufferSource {
         return null;
     }
 
-    private static final class VertexCollector implements VertexConsumer {
+    private final class VertexCollector implements VertexConsumer {
         final VertexFormat.Mode mode;
         private final List<float[]> vertices = new ArrayList<>(256);
         private boolean hasPending = false;
@@ -133,6 +163,8 @@ public final class CaptureBufferSource implements MultiBufferSource {
 
         @Override
         public VertexConsumer addVertex(float x, float y, float z) {
+            // Charge pending vertices here, not when the final mesh is already uploading.
+            if (!reserveVertex(mode)) return NOOP_CONSUMER;
             flushPending();
             this.x = x;
             this.y = y;

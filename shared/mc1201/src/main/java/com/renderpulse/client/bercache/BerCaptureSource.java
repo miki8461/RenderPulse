@@ -43,10 +43,23 @@ public final class BerCaptureSource implements MultiBufferSource {
     private boolean unsupported = false;
     private String rejectReason = null;
 
+    // Composite transparency shards aren't exposed consistently. Resolve custom types once per frame.
+    private static final java.util.IdentityHashMap<RenderType, Boolean> TRANSPARENCY = new java.util.IdentityHashMap<>();
+
+    static void resetFrameTypes() {
+        TRANSPARENCY.clear();
+    }
+
     public static boolean isTransparentRenderType(RenderType rt) {
         if (rt == null) return false;
+        if (rt == RenderType.translucent()) return true;
+        if (rt == RenderType.solid() || rt == RenderType.cutout() || rt == RenderType.cutoutMipped()) return false;
+        Boolean known = TRANSPARENCY.get(rt);
+        if (known != null) return known;
         String s = rt.toString();
-        return s.contains("translucent_transparency") || s.contains("additive_transparency");
+        boolean transparent = s.contains("translucent_transparency") || s.contains("additive_transparency");
+        if (TRANSPARENCY.size() < 512) TRANSPARENCY.put(rt, transparent);
+        return transparent;
     }
 
     public void beginCapture() {
@@ -149,6 +162,7 @@ public final class BerCaptureSource implements MultiBufferSource {
     }
 
     public void destroyAll() {
+        resetFrameTypes();
         discardActiveBuilders();
         usedSlots = 0;
         for (int i = 0; i < MAX_RENDER_TYPES_PER_BER; i++) {

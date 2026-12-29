@@ -8,6 +8,7 @@ import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL30;
 
 import java.nio.FloatBuffer;
 import java.util.List;
@@ -29,9 +30,31 @@ public final class CapturedMesh {
         public SubMesh(ResourceLocation texture, float[] vertexData, int vertexCount) {
             this.texture = texture;
             this.vertexCount = vertexCount;
+            int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+            int prevVbo = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
             this.vao = GlStateManager._glGenVertexArrays();
-            this.vbo = GlStateManager._glGenBuffers();
+            int buffer = 0;
+            try {
+                buffer = GlStateManager._glGenBuffers();
+                this.vbo = buffer;
+                try {
+                    upload(vertexData);
+                } finally {
+                    try {
+                        BufferUploader.reset();
+                    } finally {
+                        GlStateManager._glBindVertexArray(prevVao);
+                        GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, prevVbo);
+                    }
+                }
+            } catch (RuntimeException | Error failure) {
+                GlStateManager._glDeleteVertexArrays(vao);
+                if (buffer != 0) GlStateManager._glDeleteBuffers(buffer);
+                throw failure;
+            }
+        }
 
+        private void upload(float[] vertexData) {
             BufferUploader.reset();
             GlStateManager._glBindVertexArray(this.vao);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, this.vbo);
@@ -47,10 +70,6 @@ public final class CapturedMesh {
             GL20.glVertexAttribPointer(2, 2, GL11.GL_FLOAT, false, STRIDE_BYTES, 7L * Float.BYTES);
             GL20.glEnableVertexAttribArray(3);
             GL20.glVertexAttribPointer(3, 3, GL11.GL_FLOAT, false, STRIDE_BYTES, 9L * Float.BYTES);
-
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-            GlStateManager._glBindVertexArray(0);
-            BufferUploader.reset();
         }
 
         public void destroy() {

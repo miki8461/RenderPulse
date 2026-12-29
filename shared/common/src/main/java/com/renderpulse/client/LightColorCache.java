@@ -2,6 +2,7 @@ package com.renderpulse.client;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.renderpulse.config.RenderPulseConfigData;
+import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -15,6 +16,8 @@ import net.minecraft.world.level.BlockAndTintGetter;
 public final class LightColorCache {
 
     private static final Long2IntOpenHashMap CACHE = new Long2IntOpenHashMap(4096);
+    private static final int MAX_ENTRIES = 16384;
+    private static final int TRIM_TARGET = 12288;
     private static Object lastLevel = null;
 
     static {
@@ -24,7 +27,7 @@ public final class LightColorCache {
     private LightColorCache() {}
 
     public static void clearOnTick() {
-        if (!CACHE.isEmpty() && RenderSystem.isOnRenderThread()) {
+        if (RenderSystem.isOnRenderThread() && !CACHE.isEmpty()) {
             CACHE.clear();
         }
     }
@@ -81,9 +84,23 @@ public final class LightColorCache {
         if (value == Integer.MIN_VALUE || !isEligible(level, pos)) {
             return;
         }
-        if (CACHE.size() > 16384) {
-            CACHE.clear();
+        long key = pos.asLong();
+        if (CACHE.size() >= MAX_ENTRIES && !CACHE.containsKey(key)) {
+            trimForInsert();
         }
-        CACHE.put(pos.asLong(), value);
+        CACHE.put(key, value);
+    }
+
+    /**
+     * Keep a pathological single-tick burst bounded without dropping the whole
+     * cache. Tick/world invalidation still provides the normal strict lifetime;
+     * evict arbitrary entries only when a new key would exceed the hard cap.
+     */
+    private static void trimForInsert() {
+        LongIterator it = CACHE.keySet().iterator();
+        while (CACHE.size() > TRIM_TARGET && it.hasNext()) {
+            it.nextLong();
+            it.remove();
+        }
     }
 }

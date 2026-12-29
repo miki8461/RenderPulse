@@ -18,7 +18,6 @@ import org.lwjgl.system.MemoryUtil;
 
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +26,9 @@ import java.util.Map;
  * Holds merged static/low-frequency BlockEntity GPU VBOs for one 16x16x16 SectionPos (MC 1.21.1).
  */
 public final class CachedBerSection {
+    static final BerCacheBudget BUDGET = new BerCacheBudget();
+    private static final BerBuckets<RenderType, BerCaptureSource.CapturedSlice> REBUILD_BUCKETS = new BerBuckets<>();
+    private final BerCacheBudget.Section usage = BUDGET.new Section();
 
     public enum RebuildStatus {
         OK,
@@ -41,6 +43,7 @@ public final class CachedBerSection {
         public final int packedLight;
         public final long contentHash;
         public final List<BerCaptureSource.CapturedSlice> slices;
+        final long vertexBytes;
         public final AABB worldBounds;
         public final WeakReference<BlockEntity> beRef;
         public long lastAuditFrame;
@@ -62,6 +65,9 @@ public final class CachedBerSection {
             this.packedLight = packedLight;
             this.contentHash = contentHash;
             this.slices = slices;
+            long bytes = 0L;
+            for (int i = 0; i < slices.size(); i++) bytes += slices.get(i).vertexBytes().length;
+            this.vertexBytes = bytes;
             this.worldBounds = worldBounds;
             this.beRef = new WeakReference<>(be);
             this.lastAuditFrame = currentFrame;
@@ -97,7 +103,8 @@ public final class CachedBerSection {
     }
 
     public void putOrUpdate(BerEntry entry, long currentFrame) {
-        entries.put(entry.posLong, entry);
+        BerEntry old = entries.put(entry.posLong, entry);
+        usage.change(old == null ? 1 : 0, entry.vertexBytes - (old == null ? 0L : old.vertexBytes));
         if (!dirty) {
             firstDirtyFrame = currentFrame;
         }
@@ -108,6 +115,7 @@ public final class CachedBerSection {
     public boolean remove(long posLong) {
         BerEntry removed = entries.remove(posLong);
         if (removed != null) {
+            usage.change(-1, -removed.vertexBytes);
             dirty = true;
             hasRemovalDirty = true;
             return true;
@@ -121,6 +129,10 @@ public final class CachedBerSection {
 
     public int entryCount() {
         return entries.size();
+    }
+
+    it.unimi.dsi.fastutil.longs.LongIterator entryPositions() {
+        return entries.keySet().iterator();
     }
 
     public boolean isDirty() {
@@ -165,10 +177,8 @@ public final class CachedBerSection {
         }
         if (evicted != null) {
             for (int i = 0; i < evicted.size(); i++) {
-                entries.remove(evicted.getLong(i));
+                remove(evicted.getLong(i));
             }
-            dirty = true;
-            hasRemovalDirty = true;
         }
         return evicted;
     }
@@ -187,7 +197,12 @@ public final class CachedBerSection {
             return RebuildStatus.EMPTY;
         }
 
-        Map<RenderType, List<BerCaptureSource.CapturedSlice>> grouped = new LinkedHashMap<>();
+        try (var buckets = REBUILD_BUCKETS.acquire()) {
+            return rebuild(buckets);
+        }
+    }
+
+    private RebuildStatus rebuild(BerBuckets<RenderType, BerCaptureSource.CapturedSlice> buckets) {
         double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
         double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
 
@@ -203,7 +218,7 @@ public final class CachedBerSection {
             List<BerCaptureSource.CapturedSlice> slices = entry.slices;
             for (int i = 0; i < slices.size(); i++) {
                 BerCaptureSource.CapturedSlice s = slices.get(i);
-                grouped.computeIfAbsent(s.renderType(), k -> new ArrayList<>()).add(s);
+                buckets.add(s.renderType(), s);
             }
         }
 
@@ -212,7 +227,7 @@ public final class CachedBerSection {
         }
 
         try {
-            for (Map.Entry<RenderType, List<BerCaptureSource.CapturedSlice>> e : grouped.entrySet()) {
+            for (Map.Entry<RenderType, List<BerCaptureSource.CapturedSlice>> e : buckets.groups().entrySet()) {
                 RenderType rt = e.getKey();
                 List<BerCaptureSource.CapturedSlice> list = e.getValue();
                 if (list.isEmpty()) {
@@ -274,6 +289,7 @@ public final class CachedBerSection {
 
         compiledKeys.clear();
         compiledKeys.addAll(entries.keySet());
+        usage.compiled(!compiledVbos.isEmpty());
         dirty = false;
         hasRemovalDirty = false;
         return compiledVbos.isEmpty() ? RebuildStatus.EMPTY : RebuildStatus.OK;
@@ -287,10 +303,12 @@ public final class CachedBerSection {
             } catch (Throwable ignored) {}
         }
         compiledVbos.clear();
+        usage.compiled(false);
     }
 
     public void destroy() {
         closeVbos();
+        usage.destroy(entries.size());
         entries.clear();
         compiledKeys.clear();
         dirty = true;

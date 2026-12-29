@@ -23,12 +23,15 @@ public final class ProxyCubeRenderer {
     private static final ResourceLocation SPR_SPAWNER = ResourceLocation.withDefaultNamespace("block/spawner");
     private static final ResourceLocation SPR_IRON = ResourceLocation.withDefaultNamespace("block/iron_block");
     private static final ResourceLocation SPR_CRYSTAL = ResourceLocation.withDefaultNamespace("block/light_blue_stained_glass");
+    private static final RenderType BLOCK_ATLAS_RENDER_TYPE = RenderType.entityCutoutNoCull(InventoryMenu.BLOCK_ATLAS);
+    private static final RenderType WHITE_RENDER_TYPE = RenderType.entityCutoutNoCull(WHITE_TEX);
 
     private ProxyCubeRenderer() {}
 
     public static void renderProxy(BlockEntity be, PoseStack poseStack, MultiBufferSource bufferSource, String typeId) {
         RenderPulseConfigData.ProxyLodMode mode = RenderPulseConfigData.proxyLodMode;
         if (mode == RenderPulseConfigData.ProxyLodMode.OFF) return;
+        typeId = typeId == null ? "" : typeId;
 
         int packedLight = be.getLevel() != null
                 ? LevelRenderer.getLightColor(be.getLevel(), be.getBlockPos())
@@ -46,7 +49,7 @@ public final class ProxyCubeRenderer {
 
         if (mode == RenderPulseConfigData.ProxyLodMode.TEXTURED) {
             TextureAtlasSprite sprite = Minecraft.getInstance().getTextureAtlas(InventoryMenu.BLOCK_ATLAS).apply(pickSpriteId(typeId));
-            VertexConsumer vc = bufferSource.getBuffer(RenderType.entityCutoutNoCull(InventoryMenu.BLOCK_ATLAS));
+            VertexConsumer vc = bufferSource.getBuffer(BLOCK_ATLAS_RENDER_TYPE);
             drawBox(vc, pose, m, minX, minY, minZ, maxX, maxY, maxZ,
                     sprite.getU0(), sprite.getV0(), sprite.getU1(), sprite.getV1(), 1.0f, 1.0f, 1.0f, packedLight);
         } else {
@@ -54,7 +57,7 @@ public final class ProxyCubeRenderer {
             float r = ((rgb >> 16) & 0xFF) / 255.0f;
             float g = ((rgb >> 8) & 0xFF) / 255.0f;
             float b = (rgb & 0xFF) / 255.0f;
-            VertexConsumer vc = bufferSource.getBuffer(RenderType.entityCutoutNoCull(WHITE_TEX));
+            VertexConsumer vc = bufferSource.getBuffer(WHITE_RENDER_TYPE);
             drawBox(vc, pose, m, minX, minY, minZ, maxX, maxY, maxZ, 0f, 0f, 1f, 1f, r, g, b, packedLight);
         }
     }
@@ -87,12 +90,13 @@ public final class ProxyCubeRenderer {
     }
 
     private static ResourceLocation pickSpriteId(String id) {
+        if (id == null) return SPR_OAK_PLANKS;
         if (id.contains("ender_chest")) return SPR_OBSIDIAN;
         if (id.contains("barrel")) return SPR_BARREL;
         if (id.contains("spawner")) return SPR_SPAWNER;
         if (id.contains("ironchest")) return SPR_IRON;
         if (id.contains("io_crystal")) return SPR_CRYSTAL;
-        return SPR_OAK_PLANKS;
+        else return SPR_OAK_PLANKS;
     }
 
     private static int pickFlatColor(String id) {

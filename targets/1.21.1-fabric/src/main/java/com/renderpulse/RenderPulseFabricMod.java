@@ -61,6 +61,7 @@ public class RenderPulseFabricMod implements ClientModInitializer {
                     @Override
                     public void onResourceManagerReload(ResourceManager resourceManager) {
                         RenderSystem.recordRenderCall(() -> {
+                            GpuHudCache.invalidate();
                             BerMeshCacheManager.onResourceReload();
                             InstancedBerRenderer.onResourceReload();
                         });

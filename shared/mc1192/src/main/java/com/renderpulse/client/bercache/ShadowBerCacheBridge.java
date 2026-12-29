@@ -3,6 +3,7 @@ package com.renderpulse.client.bercache;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.VertexBuffer;
+import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Matrix4f;
 import com.renderpulse.platform.RenderPulsePlatform;
 import com.renderpulse.config.RenderPulseConfigData;
@@ -11,7 +12,6 @@ import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.world.level.block.entity.BlockEntity;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -22,6 +22,8 @@ import java.util.Map;
 public final class ShadowBerCacheBridge {
 
     private static final List<CachedBerSection> SHADOW_ACTIVE_SECTIONS = new ArrayList<>();
+    private static final BerBuckets<RenderType, CachedBerSection> SHADOW_BUCKETS = new BerBuckets<>();
+    private static final PoseStack SHADOW_POSE = new PoseStack();
 
     private static long shadowFrame = 0L;
     private static boolean shadowPassActive = false;
@@ -97,19 +99,31 @@ public final class ShadowBerCacheBridge {
     }
 
     public static void drawShadowCached(Matrix4f shadowModelView, Matrix4f shadowProjection, boolean transparentPass) {
-        drawHookVerified = true;
         if (!shadowPassActive || !shadowCamValid || !isEnabled()
-                || shadowModelView == null || shadowProjection == null
-                || SHADOW_ACTIVE_SECTIONS.isEmpty()) {
+                || shadowModelView == null || shadowProjection == null) {
             return;
         }
+        // The first pass after invalidation must render vanilla until the opaque hook fires.
+        if (!transparentPass) drawHookVerified = true;
+        if (SHADOW_ACTIVE_SECTIONS.isEmpty()) return;
 
-        Map<RenderType, List<CachedBerSection>> buckets = new LinkedHashMap<>();
+        try (var scratch = SHADOW_BUCKETS.acquire()) {
+            drawBuckets(shadowModelView, shadowProjection, transparentPass, scratch);
+        } catch (Throwable t) {
+            RenderPulsePlatform.LOGGER.error("Shadow Pass BER VBO Cache draw failed; disabling shadow cache.", t);
+            shadowDisabledOnError = true;
+            SHADOW_ACTIVE_SECTIONS.clear();
+        }
+    }
+
+    private static void drawBuckets(Matrix4f shadowModelView, Matrix4f shadowProjection, boolean transparentPass,
+                                    BerBuckets<RenderType, CachedBerSection> scratch) {
+        Map<RenderType, List<CachedBerSection>> buckets = scratch.groups();
         for (int i = 0; i < SHADOW_ACTIVE_SECTIONS.size(); i++) {
             CachedBerSection sec = SHADOW_ACTIVE_SECTIONS.get(i);
             for (RenderType rt : sec.getCompiledVbos().keySet()) {
                 if (BerCaptureSource.isTransparentRenderType(rt) == transparentPass) {
-                    buckets.computeIfAbsent(rt, k -> new ArrayList<>()).add(sec);
+                    scratch.add(rt, sec);
                 }
             }
         }
@@ -117,24 +131,19 @@ public final class ShadowBerCacheBridge {
             return;
         }
 
+        PoseStack pose = scratch == SHADOW_BUCKETS ? SHADOW_POSE : new PoseStack();
+        Matrix4f mv = pose.last().pose();
         int drawCalls = 0;
-        int prevDrawFbo = com.mojang.blaze3d.platform.GlStateManager._getInteger(org.lwjgl.opengl.GL30.GL_DRAW_FRAMEBUFFER_BINDING);
-        int prevReadFbo = com.mojang.blaze3d.platform.GlStateManager._getInteger(org.lwjgl.opengl.GL30.GL_READ_FRAMEBUFFER_BINDING);
-        int[] prevVp = new int[4];
-        org.lwjgl.opengl.GL11.glGetIntegerv(org.lwjgl.opengl.GL11.GL_VIEWPORT, prevVp);
-        boolean prevCull = org.lwjgl.opengl.GL11.glIsEnabled(org.lwjgl.opengl.GL11.GL_CULL_FACE);
-        try {
+        try (BerGlState state = BerMeshCacheManager.saveGlState(true)) {
             BufferUploader.reset();
             for (Map.Entry<RenderType, List<CachedBerSection>> e : buckets.entrySet()) {
                 RenderType rt = e.getKey();
                 List<CachedBerSection> list = e.getValue();
-                rt.setupRenderState();
-                restoreShadowFboAndViewport(prevDrawFbo, prevReadFbo, prevVp);
-                // Respect global shadow cull disable without forcing culling onto NO_CULL double-sided RenderTypes
-                if (!prevCull) {
-                    RenderSystem.disableCull();
-                }
                 try {
+                    rt.setupRenderState();
+                    restoreShadowFboAndViewport(state.drawFbo, state.readFbo, state.viewport);
+                    // Respect global shadow cull disable without forcing culling onto NO_CULL types.
+                    if (!state.cull) RenderSystem.disableCull();
                     ShaderInstance shader = RenderSystem.getShader();
                     if (shader != null) {
                         for (int i = 0; i < list.size(); i++) {
@@ -143,22 +152,25 @@ public final class ShadowBerCacheBridge {
                             if (vbo == null || vbo.isInvalid()) {
                                 continue;
                             }
-                            Matrix4f mv = shadowModelView.copy();
-                            mv.multiply(Matrix4f.createTranslateMatrix(
+                            mv.load(shadowModelView);
+                            pose.translate(
                                     (float) (sec.originX - shadowCamX),
                                     (float) (sec.originY - shadowCamY),
                                     (float) (sec.originZ - shadowCamZ)
-                            ));
+                            );
                             vbo.bind();
-                            vbo.drawWithShader(mv, shadowProjection, shader);
-                            VertexBuffer.unbind();
+                            try {
+                                vbo.drawWithShader(mv, shadowProjection, shader);
+                            } finally {
+                                VertexBuffer.unbind();
+                            }
                             drawCalls++;
                         }
                     }
                 } finally {
                     rt.clearRenderState();
-                    restoreShadowFboAndViewport(prevDrawFbo, prevReadFbo, prevVp);
-                    if (prevCull) {
+                    restoreShadowFboAndViewport(state.drawFbo, state.readFbo, state.viewport);
+                    if (state.cull) {
                         RenderSystem.enableCull();
                     } else {
                         RenderSystem.disableCull();
@@ -170,13 +182,6 @@ public final class ShadowBerCacheBridge {
             } else {
                 frameShadowOpaqueDraws += drawCalls;
             }
-        } catch (Throwable t) {
-            RenderPulsePlatform.LOGGER.error("Shadow Pass BER VBO Cache draw failed; disabling shadow cache.", t);
-            shadowDisabledOnError = true;
-            SHADOW_ACTIVE_SECTIONS.clear();
-        } finally {
-            restoreShadowFboAndViewport(prevDrawFbo, prevReadFbo, prevVp);
-            BufferUploader.reset();
         }
     }
 
@@ -212,7 +217,9 @@ public final class ShadowBerCacheBridge {
 
     public static void clearTelemetryWhenNoShaders() {
         SHADOW_ACTIVE_SECTIONS.clear();
-        shadowPassActive = false;
+        resetShadowPassActive();
+        shadowOnlyLight = false;
+        drawHookVerified = false;
         lastShadowPassActive = false;
         lastShadowTotalMs = 0.0;
         lastShadowBerMs = 0.0;
@@ -231,6 +238,7 @@ public final class ShadowBerCacheBridge {
     }
 
     public static void resetErrorFlag() {
+        drawHookVerified = false;
         shadowDisabledOnError = false;
     }
 

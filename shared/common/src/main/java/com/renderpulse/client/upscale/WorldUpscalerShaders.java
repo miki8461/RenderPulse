@@ -185,20 +185,28 @@ public final class WorldUpscalerShaders {
             """;
 
     public static int compileProgram(String vertSrc, String fragSrc) {
-        int vs = compileShader(GL20.GL_VERTEX_SHADER, vertSrc);
-        int fs = compileShader(GL20.GL_FRAGMENT_SHADER, fragSrc);
-        int prog = GL20.glCreateProgram();
-        GL20.glAttachShader(prog, vs);
-        GL20.glAttachShader(prog, fs);
-        GL20.glLinkProgram(prog);
-        GL20.glDeleteShader(vs);
-        GL20.glDeleteShader(fs);
-        if (GL20.glGetProgrami(prog, GL20.GL_LINK_STATUS) == GL11.GL_FALSE) {
-            String log = GL20.glGetProgramInfoLog(prog);
-            GL20.glDeleteProgram(prog);
-            throw new IllegalStateException("WorldUpscaler shader link failed: " + log);
+        int vs = 0;
+        int fs = 0;
+        int prog = 0;
+        try {
+            vs = compileShader(GL20.GL_VERTEX_SHADER, vertSrc);
+            fs = compileShader(GL20.GL_FRAGMENT_SHADER, fragSrc);
+            prog = GL20.glCreateProgram();
+            GL20.glAttachShader(prog, vs);
+            GL20.glAttachShader(prog, fs);
+            GL20.glLinkProgram(prog);
+            if (GL20.glGetProgrami(prog, GL20.GL_LINK_STATUS) == GL11.GL_FALSE) {
+                String log = GL20.glGetProgramInfoLog(prog);
+                throw new IllegalStateException("WorldUpscaler shader link failed: " + log);
+            }
+            int linkedProgram = prog;
+            prog = 0;
+            return linkedProgram;
+        } finally {
+            if (vs != 0) GL20.glDeleteShader(vs);
+            if (fs != 0) GL20.glDeleteShader(fs);
+            if (prog != 0) GL20.glDeleteProgram(prog);
         }
-        return prog;
     }
 
     private static int compileShader(int type, String src) {

@@ -149,6 +149,24 @@ public final class ModCompatRules {
             "mods.flammpfeil.slashblade."
     };
 
+    // Cache class-only decisions without retaining mod class loaders. IDs are instance specific.
+    private static final ClassValue<Boolean> DYNAMIC_RENDERER = classRule(ModCompatRules::matchesRendererClass);
+    private static final ClassValue<Boolean> DYNAMIC_ENTITY = classRule(ModCompatRules::matchesEntityClass);
+
+    private static ClassValue<Boolean> classRule(java.util.function.Predicate<Class<?>> rule) {
+        return new ClassValue<>() {
+            @Override
+            protected Boolean computeValue(Class<?> type) {
+                try {
+                    return rule.test(type);
+                } catch (LinkageError | SecurityException unavailable) {
+                    // Incomplete optional dependencies: avoid freezing or culling unknown renderers.
+                    return true;
+                }
+            }
+        };
+    }
+
     private ModCompatRules() {}
 
     public static boolean isShipyardBlockCoords(int x, int z) {
@@ -201,13 +219,16 @@ public final class ModCompatRules {
                 }
             }
         }
-        Class<?> cls = rendererClass;
+        return rendererClass != null && DYNAMIC_RENDERER.get(rendererClass);
+    }
+
+    private static boolean matchesRendererClass(Class<?> cls) {
         while (cls != null && cls != Object.class) {
             if (matchesDynamicRendererPkg(cls.getName())) {
                 return true;
             }
             for (Class<?> iface : cls.getInterfaces()) {
-                if (matchesDynamicInterface(iface)) {
+                if (DYNAMIC_RENDERER.get(iface)) {
                     return true;
                 }
             }
@@ -224,7 +245,10 @@ public final class ModCompatRules {
                 }
             }
         }
-        Class<?> cls = entityClass;
+        return entityClass != null && DYNAMIC_ENTITY.get(entityClass);
+    }
+
+    private static boolean matchesEntityClass(Class<?> cls) {
         while (cls != null && cls != Object.class) {
             String n = cls.getName();
             if (n.startsWith("com.simibubi.create.")
@@ -251,15 +275,4 @@ public final class ModCompatRules {
         return false;
     }
 
-    private static boolean matchesDynamicInterface(Class<?> iface) {
-        if (matchesDynamicRendererPkg(iface.getName())) {
-            return true;
-        }
-        for (Class<?> parent : iface.getInterfaces()) {
-            if (matchesDynamicInterface(parent)) {
-                return true;
-            }
-        }
-        return false;
-    }
 }

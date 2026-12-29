@@ -39,6 +39,8 @@ public final class PersistentRingBuffer {
     private int currentSlot = 0;
     private int slotCursorBytes = 0;
     private boolean frameWrotePersistent = false;
+    /** True only when the current persistent slot is no longer in use by the GPU. */
+    private boolean persistentSlotReady = true;
 
     public PersistentRingBuffer(int slotSizeBytes) {
         this.slotSizeBytes = (slotSizeBytes + 63) & ~63;
@@ -114,11 +116,18 @@ public final class PersistentRingBuffer {
         slotCursorBytes = 0;
         frameWrotePersistent = false;
         lastWriteBufferId = bufferId;
+        persistentSlotReady = true;
 
         if (persistentActive && fences[currentSlot] != 0L) {
-            GL32.glClientWaitSync(fences[currentSlot], GL32.GL_SYNC_FLUSH_COMMANDS_BIT, 1_000_000_000L);
-            GL32.glDeleteSync(fences[currentSlot]);
-            fences[currentSlot] = 0L;
+            int result = GL32.glClientWaitSync(fences[currentSlot], 0, 0L);
+            if (result == GL32.GL_ALREADY_SIGNALED || result == GL32.GL_CONDITION_SATISFIED) {
+                GL32.glDeleteSync(fences[currentSlot]);
+                fences[currentSlot] = 0L;
+            } else {
+                // Never block the render thread or overwrite a slot still owned by the GPU.
+                // writeFloats() will use the mutable overflow VBO for this frame instead.
+                persistentSlotReady = false;
+            }
         }
     }
 
@@ -128,7 +137,7 @@ public final class PersistentRingBuffer {
         int alignedCursor = (slotCursorBytes + 15) & ~15;
         int byteLen = floatCount * Float.BYTES;
 
-        if (persistentActive && mappedFloats != null && alignedCursor + byteLen <= slotSizeBytes) {
+        if (persistentActive && persistentSlotReady && mappedFloats != null && alignedCursor + byteLen <= slotSizeBytes) {
             long slotBaseBytes = (long) currentSlot * slotSizeBytes;
             long byteOffset = slotBaseBytes + alignedCursor;
             int floatIndex = (int) (byteOffset >> 2);
@@ -220,5 +229,6 @@ public final class PersistentRingBuffer {
         currentSlot = 0;
         slotCursorBytes = 0;
         frameWrotePersistent = false;
+        persistentSlotReady = true;
     }
 }

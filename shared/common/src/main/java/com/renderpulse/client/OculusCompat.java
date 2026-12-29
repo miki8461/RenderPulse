@@ -139,6 +139,18 @@ public final class OculusCompat {
     }
 
     /**
+     * Compares pack identities without treating a newly-created fallback name String as a
+     * different pack on every frame. Real ShaderPack objects intentionally use identity.
+     */
+    public static boolean samePackIdentity(Object currentToken, Object previousToken,
+                                           String currentName, String previousName) {
+        if (currentToken instanceof String || previousToken instanceof String) {
+            return java.util.Objects.equals(currentName, previousName);
+        }
+        return currentToken == previousToken;
+    }
+
+    /**
      * Inspects active Iris/Oculus shader pack options (cached per ShaderPack instance) to detect
      * vertex-space or screen-space depth distortion features such as TAAU (sub-rect render scale)
      * or World Curvature that break standard projection-to-depth Hi-Z alignment.

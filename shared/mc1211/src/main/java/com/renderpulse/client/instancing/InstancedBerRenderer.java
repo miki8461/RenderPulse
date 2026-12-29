@@ -16,7 +16,6 @@ import com.renderpulse.config.RenderPulseConfigData;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.OverlayTexture;
@@ -192,6 +191,18 @@ public final class InstancedBerRenderer {
     public static boolean isPersistentBufferActive() { return RING.isPersistentActive(); }
     public static boolean isIndirectDrawActive() { return indirectSupported && indirectCmdVbo != 0; }
 
+    // Decide once, before emitting commands. Keep offsets aligned even if a ring write later fails.
+    private static boolean fitsIndirectCommands() {
+        int remaining = MAX_INDIRECT_COMMANDS;
+        for (Map.Entry<CapturedMesh, FloatBatch> entry : FRAME_BATCHES.entrySet()) {
+            if (entry.getValue().instanceCount() <= 0) continue;
+            int required = entry.getKey().subMeshes.size();
+            if (required > remaining) return false;
+            remaining -= required;
+        }
+        return true;
+    }
+
     public static void onFrameStart() {
         clearFrameBatches();
     }
@@ -350,20 +361,27 @@ public final class InstancedBerRenderer {
         int batches = 0;
         Minecraft mc = Minecraft.getInstance();
         RING.beginFrame();
-        boolean useIndirect = isIndirectDrawActive();
+        boolean useIndirect = isIndirectDrawActive() && fitsIndirectCommands();
+        int prevIndirect = useIndirect ? GL11.glGetInteger(GL40.GL_DRAW_INDIRECT_BUFFER_BINDING) : 0;
 
         int prevProgram = GlStateManager._getInteger(GL20.GL_CURRENT_PROGRAM);
+        int prevLight = RenderSystem.getShaderTexture(2);
         int prevActiveTex = GlStateManager._getInteger(GL13.GL_ACTIVE_TEXTURE);
-        GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+        int prevManagedTex = GlStateManager._getActiveTexture();
+        // A shader mod may have selected a raw unit behind the engine cache's back.
+        GL13.glActiveTexture(GL13.GL_TEXTURE2);
+        int prevTex2 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
         int prevTex0 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
         int prevSampler0 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
-        GlStateManager._activeTexture(GL13.GL_TEXTURE1);
+        GL13.glActiveTexture(GL13.GL_TEXTURE1);
         int prevTex1 = GlStateManager._getInteger(GL11.GL_TEXTURE_BINDING_2D);
         int prevSampler1 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
         boolean prevCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         boolean lightLayerOn = false;
 
         try {
+            GlStateManager._activeTexture(GL13.GL_TEXTURE1); // Match the last raw selection before engine calls.
             BufferUploader.reset();
             GL33.glBindSampler(0, 0);
             GL33.glBindSampler(1, 0);
@@ -380,10 +398,7 @@ public final class InstancedBerRenderer {
             lightLayerOn = true;
             int lightmapTexId = RenderSystem.getShaderTexture(2);
 
-            ShaderInstance prevShader = RenderSystem.getShader();
-            if (prevShader != null) {
-                prevShader.clear();
-            }
+            // Clearing the vanilla shader would also unbind its unrelated samplers.
             GlStateManager._glUseProgram(program);
             uploadMat4(uViewLoc, baseView);
             uploadMat4(uProjLoc, projectionMatrix);
@@ -409,14 +424,11 @@ public final class InstancedBerRenderer {
 
             if (useIndirect) {
                 INDIRECT_CMD_BUF.clear();
-                int cmdCount = 0;
                 for (Map.Entry<CapturedMesh, FloatBatch> entry : FRAME_BATCHES.entrySet()) {
                     int c = entry.getValue().instanceCount();
                     if (c <= 0) continue;
                     for (CapturedMesh.SubMesh sm : entry.getKey().subMeshes) {
-                        if (cmdCount >= MAX_INDIRECT_COMMANDS) break;
                         INDIRECT_CMD_BUF.put(sm.vertexCount).put(c).put(0).put(0);
-                        cmdCount++;
                     }
                 }
                 INDIRECT_CMD_BUF.flip();
@@ -455,7 +467,7 @@ public final class InstancedBerRenderer {
                     GL20.glVertexAttribPointer(5, 2, GL11.GL_FLOAT, false, 5 * Float.BYTES, byteOffset + 3L * Float.BYTES);
                     GL33.glVertexAttribDivisor(5, 1);
 
-                    if (useIndirect && cmdIdx < MAX_INDIRECT_COMMANDS) {
+                    if (useIndirect) {
                         GL40.glDrawArraysIndirect(GL11.GL_TRIANGLES, (long) cmdIdx * 16L);
                     } else {
                         GL31.glDrawArraysInstanced(GL11.GL_TRIANGLES, 0, sm.vertexCount, count);
@@ -468,20 +480,33 @@ public final class InstancedBerRenderer {
             RenderPulsePlatform.LOGGER.error("GPU Instancing batch draw failed; disabling.", t);
             initFailed = true;
         } finally {
-            RING.endFrame();
             if (useIndirect) {
-                GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, 0);
+                GL15.glBindBuffer(GL40.GL_DRAW_INDIRECT_BUFFER, prevIndirect);
             }
-            if (lightLayerOn) {
-                mc.gameRenderer.lightTexture().turnOffLightLayer();
+            try {
+                try {
+                    RING.endFrame();
+                } finally {
+                    if (lightLayerOn) mc.gameRenderer.lightTexture().turnOffLightLayer();
+                }
+            } catch (Throwable t) {
+                initFailed = true;
+                RenderPulsePlatform.LOGGER.error("GPU instancing cleanup failed; disabling.", t);
             }
+            RenderSystem.setShaderTexture(2, prevLight);
+            GlStateManager._activeTexture(GL13.GL_TEXTURE2);
+            GlStateManager._bindTexture(prevTex2);
             GL33.glBindSampler(1, prevSampler1);
             GL33.glBindSampler(0, prevSampler0);
             GlStateManager._activeTexture(GL13.GL_TEXTURE1);
             GlStateManager._bindTexture(prevTex1);
             GlStateManager._activeTexture(GL13.GL_TEXTURE0);
             GlStateManager._bindTexture(prevTex0);
-            GlStateManager._activeTexture(prevActiveTex);
+            // Only vanilla's 12 managed slots belong in its cache. Restore external units via GL.
+            if (prevManagedTex >= GL13.GL_TEXTURE0 && prevManagedTex <= GL13.GL_TEXTURE11) {
+                GlStateManager._activeTexture(prevManagedTex);
+            }
+            if (prevActiveTex != GlStateManager._getActiveTexture()) GL13.glActiveTexture(prevActiveTex);
             GlStateManager._glBindVertexArray(0);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
             GlStateManager._glUseProgram(prevProgram);

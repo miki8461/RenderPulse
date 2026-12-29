@@ -1,14 +1,17 @@
 package com.renderpulse.client;
 
 import com.renderpulse.config.RenderPulseConfigData;
+import com.renderpulse.platform.RenderPulsePlatform;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Lightweight render-thread profiler that tracks BER & Entity timings, culled counts,
@@ -25,7 +28,11 @@ public final class RenderPulseProfiler {
     private static final IdentityHashMap<EntityType<?>, long[]> CURRENT_ENTITY_TIMINGS = new IdentityHashMap<>();
     private static final IdentityHashMap<EntityType<?>, String> ENTITY_TYPE_ID_CACHE = new IdentityHashMap<>();
 
-    private static Runnable frameEndHook = () -> {};
+    // Both maps are render-thread confined and cleared together. Reuse counters, not type keys.
+    private static long[][] timingBuckets = new long[64][2];
+    private static int usedBuckets;
+    private static volatile Runnable frameEndHook = () -> {};
+    private static boolean hookFailureLogged;
 
     private static long windowStartNs = System.nanoTime();
     private static int framesInWindow = 0;
@@ -61,7 +68,7 @@ public final class RenderPulseProfiler {
     private static final long[] ENT_START_NS = new long[16];
     private static int entDepth = 0;
     private static volatile boolean benchmarkRunning = false;
-    private static volatile long diagSamplingUntilNs = 0L;
+    private static final AtomicLong DIAG_SAMPLING_UNTIL_NS = new AtomicLong();
 
     private RenderPulseProfiler() {}
 
@@ -70,13 +77,17 @@ public final class RenderPulseProfiler {
     }
 
     public static void triggerDiagSampling(long durationMs) {
-        diagSamplingUntilNs = System.nanoTime() + durationMs * 1_000_000L;
+        DIAG_SAMPLING_UNTIL_NS.set(System.nanoTime() + durationMs * 1_000_000L);
     }
 
     public static boolean isProfilingActive() {
-        return RenderPulseConfigData.showProfilerHud
-                || benchmarkRunning
-                || System.nanoTime() < diagSamplingUntilNs;
+        if (RenderPulseConfigData.showProfilerHud || benchmarkRunning) return true;
+        long until = DIAG_SAMPLING_UNTIL_NS.get();
+        if (until == 0L) return false;
+        if (System.nanoTime() - until < 0L) return true;
+        // Restore the no-clock fast path without clearing a concurrent diagnostic request.
+        DIAG_SAMPLING_UNTIL_NS.compareAndSet(until, 0L);
+        return false;
     }
 
     public static void setFrameEndHook(Runnable hook) {
@@ -104,12 +115,23 @@ public final class RenderPulseProfiler {
         }
     }
 
+    private static long[] acquireBucket() {
+        if (usedBuckets == timingBuckets.length) {
+            timingBuckets = Arrays.copyOf(timingBuckets, usedBuckets * 2);
+            for (int i = usedBuckets; i < timingBuckets.length; i++) timingBuckets[i] = new long[2];
+        }
+        long[] bucket = timingBuckets[usedBuckets++];
+        bucket[0] = bucket[1] = 0L;
+        return bucket;
+    }
+
     public static void recordBerRendered(BlockEntityType<?> type, long elapsedNs) {
+        if (!isProfilingActive()) return;
         curBerRendered++;
         curBerTotalNs += elapsedNs;
         long[] bucket = CURRENT_BER_TIMINGS.get(type);
         if (bucket == null) {
-            bucket = new long[2];
+            bucket = acquireBucket();
             CURRENT_BER_TIMINGS.put(type, bucket);
         }
         bucket[0] += elapsedNs;
@@ -125,13 +147,14 @@ public final class RenderPulseProfiler {
     }
 
     public static void recordEntityRendered(EntityType<?> type, long elapsedNs, boolean topLevel) {
+        if (!isProfilingActive()) return;
         curEntitiesRendered++;
         if (topLevel) {
             curEntityTotalNs += elapsedNs;
         }
         long[] bucket = CURRENT_ENTITY_TIMINGS.get(type);
         if (bucket == null) {
-            bucket = new long[2];
+            bucket = acquireBucket();
             CURRENT_ENTITY_TIMINGS.put(type, bucket);
         }
         bucket[0] += elapsedNs;
@@ -161,7 +184,21 @@ public final class RenderPulseProfiler {
     }
 
     public static void onFrameEnd() {
-        frameEndHook.run();
+        try {
+            frameEndHook.run();
+            hookFailureLogged = false;
+        } catch (Exception | LinkageError | AssertionError failure) {
+            if (!hookFailureLogged) {
+                hookFailureLogged = true;
+                RenderPulsePlatform.LOGGER.warn("Profiler frame-end hook failed; continuing sampling", failure);
+            }
+        } finally {
+            resetEntityTimingDepth();
+            finishFrame();
+        }
+    }
+
+    private static void finishFrame() {
         framesInWindow++;
         long now = System.nanoTime();
         long elapsedNs = now - windowStartNs;
@@ -184,39 +221,13 @@ public final class RenderPulseProfiler {
         snapChunksPacedPerSec = (int) Math.round(curChunksPaced / seconds);
         snapParticlesThinnedPerSec = (int) Math.round(curParticlesThinned / seconds);
 
-        List<BerStatEntry> top = new ArrayList<>(CURRENT_BER_TIMINGS.size());
-        for (Map.Entry<BlockEntityType<?>, long[]> entry : CURRENT_BER_TIMINGS.entrySet()) {
-            long[] v = entry.getValue();
-            if (v[1] <= 0) continue;
-            String id = getTypeId(entry.getKey());
-            double msPerFrame = (v[0] / 1_000_000.0) / frames;
-            int countPerFrame = (int) Math.round(v[1] / frames);
-            top.add(new BerStatEntry(id, msPerFrame, countPerFrame));
-        }
-        top.sort(Comparator.comparingDouble(BerStatEntry::avgMs).reversed());
-        if (top.size() > 6) {
-            top = new ArrayList<>(top.subList(0, 6));
-        }
-        snapTopBers = List.copyOf(top);
-
-        List<EntityStatEntry> topEnt = new ArrayList<>(CURRENT_ENTITY_TIMINGS.size());
-        for (Map.Entry<EntityType<?>, long[]> entry : CURRENT_ENTITY_TIMINGS.entrySet()) {
-            long[] v = entry.getValue();
-            if (v[1] <= 0) continue;
-            String id = getEntityTypeId(entry.getKey());
-            double msPerFrame = (v[0] / 1_000_000.0) / frames;
-            int countPerFrame = (int) Math.round(v[1] / frames);
-            topEnt.add(new EntityStatEntry(id, msPerFrame, countPerFrame));
-        }
-        topEnt.sort(Comparator.comparingDouble(EntityStatEntry::avgMs).reversed());
-        if (topEnt.size() > 5) {
-            topEnt = new ArrayList<>(topEnt.subList(0, 5));
-        }
-        snapTopEntities = List.copyOf(topEnt);
+        snapTopBers = topBers(frames);
+        snapTopEntities = topEntities(frames);
         snapshotVersion++;
 
         CURRENT_BER_TIMINGS.clear();
         CURRENT_ENTITY_TIMINGS.clear();
+        usedBuckets = 0;
         curBerRendered = 0;
         curBerCulled = 0;
         curEntitiesRendered = 0;
@@ -230,6 +241,42 @@ public final class RenderPulseProfiler {
         curEntityTotalNs = 0;
         framesInWindow = 0;
         windowStartNs = now;
+    }
+
+    private static List<BerStatEntry> topBers(double frames) {
+        if (CURRENT_BER_TIMINGS.isEmpty()) return List.of();
+        List<BerStatEntry> top = new ArrayList<>(CURRENT_BER_TIMINGS.size());
+        for (Map.Entry<BlockEntityType<?>, long[]> entry : CURRENT_BER_TIMINGS.entrySet()) {
+            long[] v = entry.getValue();
+            if (v[1] <= 0) continue;
+            String id = getTypeId(entry.getKey());
+            double msPerFrame = (v[0] / 1_000_000.0) / frames;
+            int countPerFrame = (int) Math.round(v[1] / frames);
+            top.add(new BerStatEntry(id, msPerFrame, countPerFrame));
+        }
+        top.sort(Comparator.comparingDouble(BerStatEntry::avgMs).reversed());
+        if (top.size() > 6) {
+            top = new ArrayList<>(top.subList(0, 6));
+        }
+        return List.copyOf(top);
+    }
+
+    private static List<EntityStatEntry> topEntities(double frames) {
+        if (CURRENT_ENTITY_TIMINGS.isEmpty()) return List.of();
+        List<EntityStatEntry> topEnt = new ArrayList<>(CURRENT_ENTITY_TIMINGS.size());
+        for (Map.Entry<EntityType<?>, long[]> entry : CURRENT_ENTITY_TIMINGS.entrySet()) {
+            long[] v = entry.getValue();
+            if (v[1] <= 0) continue;
+            String id = getEntityTypeId(entry.getKey());
+            double msPerFrame = (v[0] / 1_000_000.0) / frames;
+            int countPerFrame = (int) Math.round(v[1] / frames);
+            topEnt.add(new EntityStatEntry(id, msPerFrame, countPerFrame));
+        }
+        topEnt.sort(Comparator.comparingDouble(EntityStatEntry::avgMs).reversed());
+        if (topEnt.size() > 5) {
+            topEnt = new ArrayList<>(topEnt.subList(0, 5));
+        }
+        return List.copyOf(topEnt);
     }
 
     public static String getTypeId(BlockEntityType<?> type) {
