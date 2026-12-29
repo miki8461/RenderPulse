@@ -21,3 +21,6 @@ logs/
 hs_err_pid*.log
 replay_*.log
 renderpulse-benchmarks/
+
+# Local agent instructions
+AGENTS.md
