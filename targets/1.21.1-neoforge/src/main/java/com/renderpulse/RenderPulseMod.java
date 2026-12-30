@@ -8,6 +8,7 @@ import com.renderpulse.client.RenderPulseCommands;
 import com.renderpulse.client.RenderPulseHud;
 import com.renderpulse.client.RenderPulseScreen;
 import com.renderpulse.client.bercache.BerMeshCacheManager;
+import com.renderpulse.client.gl.GlStateSnapshot;
 import com.renderpulse.client.hiz.HiZOcclusionCuller;
 import com.renderpulse.client.hud.GpuHudCache;
 import com.renderpulse.client.instancing.InstancedBerRenderer;
@@ -97,30 +98,28 @@ public class RenderPulseMod {
                 return;
             }
             DeltaTracker tracker = mc.getTimer();
-            mc.getMainRenderTarget().bindWrite(true);
-            ShaderInstance activeShader = RenderSystem.getShader();
-            if (activeShader != null) {
-                activeShader.clear();
-            }
-            RenderSystem.disableScissor();
-            RenderSystem.colorMask(true, true, true, true);
-            RenderSystem.depthMask(true);
-            RenderSystem.depthFunc(GL11.GL_LEQUAL);
-            RenderSystem.clearDepth(1.0);
-            RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
-            RenderSystem.enableBlend();
-            RenderSystem.defaultBlendFunc();
-            RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+            // Restore exactly (scissor/colorMask/clearDepth/shader included)
+            // instead of forcing assumed defaults on exit.
+            GlStateSnapshot saved = GlStateSnapshot.capture();
             try {
+                mc.getMainRenderTarget().bindWrite(true);
+                ShaderInstance activeShader = RenderSystem.getShader();
+                if (activeShader != null) {
+                    activeShader.clear();
+                }
+                RenderSystem.disableScissor();
+                RenderSystem.colorMask(true, true, true, true);
+                RenderSystem.depthMask(true);
+                RenderSystem.depthFunc(GL11.GL_LEQUAL);
+                RenderSystem.clearDepth(1.0);
+                RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
+                RenderSystem.enableBlend();
+                RenderSystem.defaultBlendFunc();
+                RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
                 layer.render(gg, tracker);
                 gg.flush();
             } finally {
-                RenderSystem.defaultBlendFunc();
-                RenderSystem.disableBlend();
-                RenderSystem.depthMask(true);
-                RenderSystem.depthFunc(GL11.GL_LEQUAL);
-                RenderSystem.enableCull();
-                RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+                saved.restore();
             }
         });
 

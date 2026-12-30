@@ -26,7 +26,8 @@ public abstract class GuiCacheMixin {
 
     @Inject(method = "renderVignette", at = @At("HEAD"), cancellable = true)
     private void renderpulse$onRenderVignette(GuiGraphics guiGraphics, Entity entity, CallbackInfo ci) {
-        if (GpuHudCache.isCapturing()) {
+        if (GpuHudCache.isCapturing() && !GpuHudCache.isRenderingVignetteLive()) {
+            GpuHudCache.markVignetteDeferred();
             ci.cancel();
         }
     }
